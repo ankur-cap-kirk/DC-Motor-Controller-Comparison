@@ -28,8 +28,8 @@ fan speed or the airflow itself.
 3. **The observer is useful as a noise filter.** It cuts the LQR's voltage
    noise to a third. An ordinary low-pass filter on the PI does the same.
 4. **Knowing the load helps more than raising the gains.** Feedforward PI
-   barely dips, and it still beats the LQR when its load measurement is 20%
-   wrong.
+   barely dips. It still beats the LQR when its load measurement is 20% wrong,
+   and on each of 100 motors and fans with random values.
 5. **Integral action is not optional.** Without it, pole placement runs
    0.9 m³/h low for as long as the load is on.
 6. **What you measure matters more than the controller.** When the
@@ -409,20 +409,26 @@ is faster, until the overshoot leaves the 5% band and the settling time jumps.
 
 ![Feedforward share sweep](figs/ff_sweep.png)
 
-### Robustness: ±50% inertia and aerodynamic load
+### Robustness: 100 random motors and fans
 
-The plant changes and every controller keeps its nominal design, including the
-observer's internal model. Startup rise [s] and load-step dip [%]:
+Every controller keeps its nominal design, including the observer's internal
+model, but the motor and fan change. Each of the 100 gets its own random values:
+R and L within ±20%, Kt and Ke within ±10%, inertia, fan load and friction within
+±50%. Then the load goes up by the same 4 mNm. The sensor noise is off, so only
+the fan makes a difference. Largest flow change, up or down [%]:
 
-| J | k_a | PI rise | FF rise | LQR rise | OBS rise | PI dip | FF dip | LQR dip | OBS dip |
-|---|---|---|---|---|---|---|---|---|---|
-| 0.5× | 0.5× | 0.062 | 0.043 | 0.050 | 0.050 | 0.830 | 0.036 | 0.441 | 0.458 |
-| 0.5× | 1.5× | 0.077 | 0.045 | 0.052 | 0.051 | 0.805 | 0.035 | 0.435 | 0.450 |
-| 1.5× | 0.5× | 0.144 | 0.126 | 0.124 | 0.123 | 0.722 | 0.017 | 0.324 | 0.339 |
-| 1.5× | 1.5× | 0.155 | 0.134 | 0.131 | 0.130 | 0.703 | 0.017 | 0.320 | 0.335 |
+| Controller | Exact fan | Median of 100 | Worst of 100 |
+|---|---|---|---|
+| Standard PI | 0.76 | 0.76 | 0.95 |
+| Feedforward PI | **0.00** | **0.07** | **0.19** |
+| LQR (Bryson) | 0.37 | 0.37 | 0.47 |
+| LQR + observer | 0.39 | 0.39 | 0.50 |
 
-The order of the dips (feedforward, LQR, observer, PI) is the same in every
-corner.
+All of them return to 85 m³/h, and the order (feedforward, LQR, PI) is the same
+on every fan. Feedforward still wins, but it is the one that depends on knowing
+the motor. It turns the measured torque into a voltage with the nominal R/Kt, so
+an error in that ratio goes straight into the flow. A winding that is 50 °C
+warmer already has 20% more resistance.
 
 ## How to run
 
@@ -462,8 +468,8 @@ with an error if one no longer holds.
 - **Noise is white and the sensors are ideal.** Quantisation, tachometer pulse
   timing, PWM and sensor bandwidth are not modelled. The voltage noise figures
   compare the designs with each other, not with a real drive.
-- **Impeller inertia and aerodynamic load are estimates.** The ±50% table
-  covers them.
+- **Impeller inertia and aerodynamic load are estimates.** The test with
+  100 random fans covers ±50% on both.
 
 ## References
 

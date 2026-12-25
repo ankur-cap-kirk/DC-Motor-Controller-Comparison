@@ -223,19 +223,24 @@ for Kp_t = [2000 4000 8000]
     end
 end
 
-%% Wrong plant: inertia and fan load at +/-50%, controllers unchanged
-fprintf('\nJ and k_a at +/-50%%: rise [s] | dip [%%], both for PI, FF, LQR, observer\n');
-idx = [1 2 3 5];  pre = sc(3).t < 1.5;  rr = zeros(1, 4);  dd = rr;
-for fJ = [0.5 1.5]
-    for fK = [0.5 1.5]
-        P = M;  P.J = fJ*J;  P.k_a = fK*k_a;
-        for k = 1:4
-            o = simulate(P, M, ctl(idx(k)), sc(3));
-            S = stepinfo(o.y(pre), o.t(pre), 85, 0);
-            rr(k) = S.RiseTime;  dd(k) = dipMetrics(o);
-        end
-        fprintf('%5.1f %5.1f %s |%s\n', fJ, fK, sprintf(' %6.3f', rr), sprintf(' %6.3f', dd));
+%% Wrong plant: 100 random motors and fans, controllers unchanged, no sensor noise
+% R and L +/-20%, Kt and Ke +/-10%, J, k_a and friction +/-50%, all at once. the first
+% fan is exact. every run starts at 85 m^3/h and has 1 s to settle before the load
+rng(7);  f = [ones(1, 6); 1 + (2*rand(100, 6) - 1).*[0.2 0.2 0.1 0.5 0.5 0.5]];
+quiet = with(with(M, 'sig_y', 0), 'sig_i', 0);
+hit   = scen(1.5);  hit.t = hit.t + 0.5;  hit.Q0 = 85;  hit.tau_d(hit.t > 1.5) = 4e-3;
+idx   = [1 2 3 5];  mc = zeros(101, 4);  off = mc;
+for n = 1:101
+    P = M;  P.R = f(n,1)*R;  P.L = f(n,2)*L;  P.Kt = f(n,3)*Kt;  P.Ke = f(n,3)*Ke;
+    P.J = f(n,4)*J;  P.k_a = f(n,5)*k_a;  P.tau_c = f(n,6)*tau_c;
+    for k = 1:4
+        o = simulate(P, quiet, ctl(idx(k)), hit);
+        [d, up] = dipMetrics(o);  mc(n,k) = max(d, up);  off(n,k) = abs(o.y(end) - 85);
     end
+end
+fprintf('\nLoad step on 100 random motors and fans: largest flow change [%%]\n%-22s %8s %8s %8s\n', '', 'exact','median','worst');
+for k = 1:4
+    fprintf('%-22s %8.3f %8.3f %8.3f\n', ctl(idx(k)).name, mc(1,k), median(mc(2:end,k)), max(mc(2:end,k)));
 end
 
 %% The filter clogs: duct and filter 5 times harder to blow through, then slowly up to 14 times
@@ -289,6 +294,8 @@ assert(u_std(2) > 0.98*u_std(1) && u_std(4) < 0.5*u_std(1) && abs(u_std(5)/u_std
 assert(all(abs(held(1:5) - 85) < 0.02) && held(6) < 84.5, 'offset under load changed');
 assert(all(os(3,:) < 3) && all(isfinite(ts(3,:))), 'the LQR no longer follows every setpoint');
 assert(naive < 1, 'the LQR with Q = I starts now');
+assert(all(mc(:,2) < mc(:,3) & mc(:,3) < mc(:,1)) && max(off(:)) < 0.05, 'a random fan breaks the order FF < LQR < PI or misses 85');
+assert(median(mc(2:end,2)) > 10*mc(1,2), 'the random fans no longer disturb the feedforward');
 assert(all(air(1:2) < 70) && all(abs(air(3:5) - 85) < 0.1), 'only airflow control should hold the airflow');
 assert(pm(6) > 2*pm(5) && back(5) < 0.7*back(4), 'on the airflow the LQR no longer beats an equally noisy PI');
 fprintf('\nself-check passed: PI at the LQR gains within %.3f m^3/h of the LQR, observer within %.3f\n', d_pi, d_obs);
