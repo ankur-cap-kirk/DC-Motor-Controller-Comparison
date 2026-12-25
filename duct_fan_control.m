@@ -2,10 +2,10 @@
 % with integral action, plus an observer-based LQR and a pole-placement
 % strawman.
 %
-% Design: tangent-linearised model about the operating point, in deviation
-% coordinates, discretised at the controller sample rate. Simulation: the
-% nonlinear plant (w^2 aero load, Coulomb friction) under RK4, a 10 kHz
-% discrete controller with input saturation, and sensor noise.
+% Design: tangent-linearised model about the operating point, discretised
+% at the controller sample rate. Simulation: the nonlinear plant (w^2 aero
+% load, Coulomb friction) under RK4, a 10 kHz discrete controller with input
+% saturation, and sensor noise.
 %
 % Motor: FAULHABER 2342 S 024 CR, parameters from the series 2342...CR
 % datasheet (edition 2026-03-23). Load: 80 mm axial impeller on the motor
@@ -14,9 +14,11 @@
 % referenced flow, and restriction changes enter only as shaft-torque
 % disturbances. See README, "What is actually being controlled".
 %
-% A. Guruprasad, June 2026. Revised November 2026 - see README, Revision notes.
+% A. Guruprasad, June 2026. Revised December 2026.
 
 clear; clc; close all;
+diary off;  if isfile('results.txt'), delete('results.txt'); end
+diary('results.txt');
 
 %% Motor - Faulhaber 2342S024CR, 24 V
 % datasheet: R 7.14 ohm, L 264 uH, kM 28.6 mNm/A, kn 334 rpm/V,
@@ -60,15 +62,13 @@ assert(tau_ss < 20.5e-3 && I_ss < I_rated && V_ss < Vmax, 'operating point excee
 Q_target = 85;                  % [m^3/h] for display
 
 %% Linear design model - TANGENT linearisation about the operating point
-% x = [i; w], u = terminal voltage, tau_d = load torque deviation [N.m],
-% y = flow [m^3/s]. the small-signal aero damping is the slope of k_a*w^2
-% at w_op, i.e. 2*k_a*w_op - twice the secant tau/w. Coulomb friction
-% contributes no slope. everything model-based below works in deviations
-% from (x_op, V_ss).
+% x = [i; w], u = terminal voltage, y = flow [m^3/s]. the small-signal aero
+% damping is the slope of k_a*w^2 at w_op, i.e. 2*k_a*w_op - twice the
+% secant tau/w. Coulomb friction contributes no slope. everything
+% model-based below works in deviations from (x_op, V_ss).
 B_lin = 2*k_a*w_op;
 A = [-R/L, -Ke/L; Kt/J, -B_lin/J];
 B = [1/L; 0];
-E = [0; -1/J];
 C = [0, K_out];
 
 fprintf('open-loop poles: %s\n', poleStr(eig(A)));
@@ -87,10 +87,10 @@ assert(max(abs(eig(A)))*dt < 2.5, 'RK4 substep too coarse for the electrical pol
 fprintf('controller Ts = %.0e s (%d kHz); plant RK4 substep %.0e s\n', Ts, round(1e-3/Ts), dt);
 
 %% LQR with integral state - deviation coordinates, discrete design
-% xi = sum Ts*(Q_cmd - y). the regulator drives DEVIATIONS to zero, so the
-% equilibrium is the origin and the integrator only has to hold the
-% operating-point voltage V_ss (plus any disturbance bias) - not fight a
-% speed-feedback term demanding w -> 0.
+% xi = sum Ts*(Q_cmd - y), and the command enters through xi alone. the
+% offset x_op only shifts the value xi has to hold, so xi must START at the
+% steady state of the initial flow (see simulate). started at zero, the law
+% heads for 85 m^3/h first, whatever was commanded.
 Aa = [Ad, zeros(2,1); -Ts*C, 1];
 Ba = [Bd; 0];
 assert(rank(ctrb(Aa,Ba)) == 3, 'augmented pair not controllable - check C');
@@ -101,8 +101,8 @@ assert(rank(ctrb(Aa,Ba)) == 3, 'augmented pair not controllable - check C');
 %   max_i   3 A     transient excursion, stall is 3.36 A
 %   max_w   40      ~10% of operating speed
 %   max_xi  2.8e-5  ~1 m^3/h steady error corrected in ~0.1 s
-%   max_u   24      the rail
-max_i = 3;  max_w = 40;  max_xi = 2.8e-5;  max_u = 24;
+%   max_u   9.8 V   what the 24 V rail leaves above the operating point
+max_i = 3;  max_w = 40;  max_xi = 2.8e-5;  max_u = Vmax - V_ss;
 Qw = diag([1/max_i^2, 1/max_w^2, 1/max_xi^2]);
 Rw = 1/max_u^2;
 
@@ -110,13 +110,19 @@ K_lqr = dlqr(Aa, Ba, Qw, Rw);
 p_lqr = log(eig(Aa - Ba*K_lqr))/Ts;           % s-plane equivalents
 fprintf('K_lqr = [%.4f %.4f %.4e]\n', K_lqr);
 fprintf('LQR closed-loop poles (s-equiv): %s\n', poleStr(p_lqr));
-fprintf('integrator holds the operating point at xi = %.2e  (Bryson max_xi = %.1e)\n', ...
-        V_ss/(-K_lqr(3)), max_xi);
 
-% the naive design, kept in the comparison on purpose
+% the same law written as a PI. the current follows i = (u - Ke*w)/R with a
+% 37 us time constant (L/R), under half a sample, so feeding it back only
+% rescales the loop. what is left is a PI whose P term sees the flow but not
+% the command
+as_pi  = @(K) [(K(2) - K(1)*Ke/R)/K_out, -K(3)]/(1 + K(1)/R);
+pi_lqr = as_pi(K_lqr);
+fprintf('the LQR as a PI: Kp = %.0f V/(m^3/s), Ki = %.0f V/m^3\n', pi_lqr);
+
+% the naive design, kept on purpose
 K_naive = dlqr(Aa, Ba, eye(3), 1);
-p_naive = log(eig(Aa - Ba*K_naive))/Ts;
-fprintf('naive LQR closed-loop poles (s-equiv): %s\n', poleStr(p_naive));
+fprintf('LQR with Q = I as a PI: Kp = %.0f, Ki = %.2f; closed-loop poles (s-equiv): %s\n', ...
+        as_pi(K_naive), poleStr(log(eig(Aa - Ba*K_naive))/Ts));
 
 %% Luenberger observer - estimates current from the flow measurement
 % (A,C) is observable, so full state feedback does not require a current
@@ -167,16 +173,18 @@ fprintf('PI design: tau_m = %.4f s, kdc = %.3e; zeta = %.2f, wn = %.1f -> Kp = %
 fprintf('   closed-loop poles %s, PI zero at %.2f (near-cancellation of the slow pole)\n', ...
         poleStr(p_pi), -Ki/Kp);
 
-alpha_ff = 0.86;    % knee of the sweep below: rise time is on the
-                    % saturation floor there, overshoot starts ~0.90
+alpha_ff = 0.6;     % share of the commanded-flow voltage fed forward, from the
+                    % sweep below: more is faster, until overshoot nears 5%
 
-%% Loop margins - the discrete loops as implemented
-Cpi = tf([Kp, Ki*Ts - Kp], [1, -1], Ts);      % Kp + Ki*Ts/(z-1)
-[gm, pm, ~, wc] = margin(Cpi*sysd);
-fprintf('PI loop:  GM %.1f dB, PM %.1f deg, crossover %.1f rad/s\n', 20*log10(gm), pm, wc);
-[gm, pm, ~, wc] = margin(ss(Aa, Ba, K_lqr, 0, Ts));
-fprintf('LQR loop (broken at plant input): GM %.1f dB, PM %.1f deg, crossover %.1f rad/s\n', ...
-        20*log10(gm), pm, wc);
+%% Loop margins - the discrete loops as implemented, broken at the plant input
+Aobs  = [Ad - L_obs*C - Bd*K_lqr(1:2), -Bd*K_lqr(3); 0 0 1];   % flow in, -u out
+loops = {'PI',             tf([Kp, Ki*Ts - Kp], [1, -1], Ts)*sysd; ...
+         'LQR',            ss(Aa, Ba, K_lqr, 0, Ts); ...
+         'LQR + observer', ss(Aobs, [L_obs; -Ts], K_lqr, 0, Ts)*sysd};
+for k = 1:3
+    [gm, pm, ~, wc] = margin(loops{k,2});
+    fprintf('%-14s loop: GM %.1f dB, PM %.1f deg, crossover %.1f rad/s\n', loops{k,1}, 20*log10(gm), pm, wc);
+end
 
 %% Sensor noise - white at the sample rate
 sig_y = 0.25/3600;   % flow sensor, 1-sigma [m^3/s]: 0.25 m^3/h, 0.3% of setpoint
@@ -184,33 +192,33 @@ sig_i = 0.010;       % current sensor, 1-sigma [A]: full-state designs only
 fprintf('sensor noise: flow %.2f m^3/h, current %.0f mA (1-sigma, white at Ts)\n', sig_y*3600, sig_i*1e3);
 
 %% Plant (truth) and model (what the controllers know)
-P = struct('R',R,'L',L,'Kt',Kt,'Ke',Ke,'J',J,'k_a',k_a,'tau_c',tau_c,'Vmax',Vmax);
-M = struct('Ad',Ad,'Bd',Bd,'C',C,'x_op',x_op,'V_ss',V_ss,'Q_op',Q_op,'K_out',K_out, ...
+P = struct('R',R,'L',L,'Kt',Kt,'Ke',Ke,'J',J,'k_a',k_a,'tau_c',tau_c,'Vmax',Vmax,'I_lim',Inf);
+M = struct('Ad',Ad,'Bd',Bd,'x_op',x_op,'V_ss',V_ss,'Q_op',Q_op,'K_out',K_out, ...
            'R',R,'Kt',Kt,'Ke',Ke,'k_a',k_a,'tau_c',tau_c,'Ts',Ts,'nsub',nsub, ...
            'sig_y',sig_y,'sig_i',sig_i);
 
 ctl = { mkCtrl('PI',  'Standard PI',            'Kp',Kp,'Ki',Ki), ...
-        mkCtrl('FF',  'Feedforward PI',         'Kp',Kp,'Ki',Ki,'alpha',alpha_ff), ...
+        mkCtrl('PI',  'Feedforward PI',         'Kp',Kp,'Ki',Ki,'alpha',alpha_ff,'ffs',1), ...
         mkCtrl('LQR', 'LQR (Bryson)',           'K',K_lqr), ...
-        mkCtrl('LQR', 'LQR (Q = I)',            'K',K_naive), ...
+        mkCtrl('PI',  'PI at the LQR gains',    'Kp',pi_lqr(1),'Ki',pi_lqr(2),'b',0), ...
         mkCtrl('OBS', 'LQR + observer',         'K',K_lqr,'L',L_obs), ...
         mkCtrl('PP',  'Pole place + prefilter', 'K',K_pp,'G',G_pp) };
 nc     = numel(ctl);
 labels = cellfun(@(c) c.label, ctl, 'UniformOutput', false);
 
 %% Scenarios
-% 1. small step 80 -> 85 m^3/h from the settled 80 state: no saturation,
-%    this is where the linear designs are actually compared
+% 1. small step 80 -> 85 m^3/h from the settled 80 state: this is where the
+%    linear designs are actually compared
 % 2. startup from rest to 85: a saturation study - every controller sits
 %    on the 24 V rail at stall current, and differs only in how it leaves
 % 3. filter clogging: +4 mNm shaft-torque step at t = 1.5 s, held to 2.75 s
 % 4. gusty inlet: continuously varying torque - persistent excitation
-Q_small = 80/3600;
+Q_small = 80;  t_step = 0.2;
 sc = cell(1,4);
 
 sc{1} = mkScen('Small step 80 -> 85', 1.0, Ts, Q_op);
-sc{1}.Q_cmd(:) = Q_small;  sc{1}.Q_cmd(sc{1}.t >= 0.2) = Q_op;
-sc{1}.x0 = equilibrium(Q_small, M);  sc{1}.preload = true;  sc{1}.t_step = 0.2;
+sc{1}.Q_cmd(sc{1}.t < t_step) = Q_small/3600;
+sc{1}.x0 = equilibrium(Q_small/3600, M);
 
 sc{2} = mkScen('Startup (nominal load)', 1.5, Ts, Q_op);
 
@@ -238,45 +246,38 @@ end
 % noisy measurement. u-std is the actuator jitter in steady state, the cost
 % of a controller's noise sensitivity.
 
-% 1. small step: rise/OS/settle relative to the 5 m^3/h step
-fprintf('\n--- %s ---  (rise 10-90%% of step, OS %% of step, settle to 5%% of step)\n', sc{1}.name);
-fprintf('%-22s %8s %8s %10s %9s %8s\n', 'ctrl','rise','OS[%]','settle','peak u','u-std');
-o1 = Y{1,1}; k0 = find(o1.t >= sc{1}.t_step, 1);
+% 1. small step
+fprintf('\n--- %s ---  (rise 10-90%%, OS and settling to 5%%, all relative to the step)\n', sc{1}.name);
+fprintf('%-22s %8s %8s %8s %8s %8s %8s\n', 'ctrl','rise','OS[%]','settle','peak u','peak i','u-std');
 for c = 1:nc
-    o = Y{1,c};  ys = o.y(k0:end);  ts = o.t(k0:end) - o.t(k0);
-    y0 = Q_small*3600;  dy = Q_target - y0;
-    fprintf('%-22s %8.4f %8s %10.4f %9.1f %8.3f\n', labels{c}, ...
-            riseTime(ys, ts, y0, Q_target), osStr(ys, y0, Q_target, dy), ...
-            settleTime(ys, ts, Q_target, 0.05*dy), max(o.u), std(o.u(o.t > 0.7)));
+    o = Y{1,c};  [tr, os, ts, un] = stepMetrics(o, t_step, Q_small, Q_target);
+    fprintf('%-22s %8.4f %8.2f %8.4f %8.1f %8.2f %8.3f\n', labels{c}, tr, os, ts, max(o.u), max(o.i), un);
 end
 
 % 2. startup: the saturation study - report what the rail did
 fprintf('\n--- %s ---  (rise 10-90%%, settle to 2%%, SS = mean of last 0.5 s)\n', sc{2}.name);
-fprintf('%-22s %8s %8s %10s %8s %8s %8s %8s\n', 'ctrl','rise','OS[%]','settle','ss','peak i','rail[s]','u-std');
+fprintf('%-22s %8s %8s %8s %8s %8s %8s\n', 'ctrl','rise','OS[%]','settle','ss','peak i','rail[s]');
 for c = 1:nc
     o = Y{2,c};
-    rail = o.t(find(o.u >= Vmax - 1e-9, 1, 'last'));  if isempty(rail), rail = 0; end
-    fprintf('%-22s %8.3f %8s %10.3f %8.2f %8.2f %8.3f %8.3f\n', labels{c}, ...
-            riseTime(o.y, o.t, 0, Q_target), osStr(o.y, 0, Q_target, Q_target), ...
-            settleTime(o.y, o.t, Q_target, 0.02*Q_target), mean(o.y(o.t > o.t(end) - 0.5)), ...
-            max(o.i), rail, std(o.u(o.t > o.t(end) - 0.5)));
+    fprintf('%-22s %8.3f %8.2f %8.3f %8.2f %8.2f %8.3f\n', labels{c}, ...
+            riseTime(o.y, o.t, 0, Q_target), max(0, max(o.y)/Q_target - 1)*100, ...
+            settleTime(o.y, o.t, Q_target, 0.02*Q_target), mean(o.y(o.t > 1)), ...
+            max(o.i), max([0, o.t(o.u >= Vmax - 1e-9)]));
 end
+o = simulate(P, M, mkCtrl('LQR', 'LQR (Q = I)', 'K',K_naive), sc{2});
+ss_naive = mean(o.y(o.t > 1));
+fprintf('LQR with Q = I: ss %.2f m^3/h\n', ss_naive);
 
-% 3. load step: dip and recovery to 0.5% (the dips sit inside the 2%
-% settling band, which would read zero for everyone); SS measured WHILE
-% the load is on, so a permanent offset shows up where it belongs
-fprintf('\n--- %s ---  (dip and recovery to 0.5%% for the +4 mNm step, SS = mean over t in [2.25, 2.75] s)\n', sc{3}.name);
-fprintf('%-22s %8s %10s %12s\n', 'ctrl','dip[%]','rec[0.5%]','ss under load');
-i_load = sc{3}.t >= t_dist(2) - 0.5 & sc{3}.t < t_dist(2);
+% 3. load step: SS is measured WHILE the load is on, so a permanent offset
+% shows up where it belongs
+fprintf('\n--- %s ---  (+4 mNm step: largest drop, largest rise, back within 0.5%%, SS = mean over the last 0.5 s of load)\n', sc{3}.name);
+fprintf('%-22s %8s %8s %10s %14s\n', 'ctrl','dip[%]','rise[%]','rec[0.5%]','ss under load');
+i_load  = sc{3}.t >= t_dist(2) - 0.5 & sc{3}.t < t_dist(2);
+ss_load = zeros(1,nc);
 for c = 1:nc
-    o = Y{3,c};
-    pre = o.y(find(o.t < t_dist(1), 1, 'last'));
-    if abs(pre - Q_target) < 0.02*Q_target
-        [d, rec] = dipMetrics(o.y, o.t, Q_target, t_dist, 0.005);
-        fprintf('%-22s %8.2f %10.3f %12.3f\n', labels{c}, d, rec, mean(o.y(i_load)));
-    else
-        fprintf('%-22s %8s %10s %12.3f   (never settled before the step)\n', labels{c}, '-', '-', mean(o.y(i_load)));
-    end
+    o = Y{3,c};  ss_load(c) = mean(o.y(i_load));
+    [d, rec, up] = dipMetrics(o.y, o.t, Q_target, t_dist, 0.005);
+    fprintf('%-22s %8.2f %8.2f %10.3f %14.3f\n', labels{c}, d, up, rec, ss_load(c));
 end
 
 % 4. gust: tracking error statistics once the startup transient is over
@@ -288,47 +289,91 @@ for c = 1:nc
 end
 
 %% Integration check - results should not move with the substep
-M2 = M;  M2.nsub = 20;
-oa = Y{2,3};  ob = simulate(P, M2, ctl{3}, sc{2});
-fprintf('\nsubstep check (LQR, startup): rise %.4f @ dt=%.0e, %.4f @ dt=%.0e\n', ...
-        riseTime(oa.y, oa.t, 0, Q_target), Ts/M.nsub, riseTime(ob.y, ob.t, 0, Q_target), Ts/M2.nsub);
+M2 = M;  M2.nsub = 4*nsub;
+o  = simulate(P, M2, ctl{3}, sc{2});
+fprintf('\nsubstep check (LQR, startup): a 4x finer step moves the flow by at most %.1e m^3/h\n', ...
+        max(abs(o.y - Y{2,3}.y)));
+
+%% Other setpoints - everything is designed at 85, so check it elsewhere too
+Q_set = [20 40 60 85 110];
+os_set = zeros(nc, numel(Q_set));  ts_set = os_set;
+fprintf('\nStartup to other setpoints [m^3/h]:\n%-22s %s | %s\n', '', ...
+        'overshoot [%]                     ', 'settle to 2% [s]');
+fprintf('%-22s%s |%s\n', 'ctrl', sprintf(' %6d', Q_set), sprintf(' %6d', Q_set));
+for c = 1:nc
+    for k = 1:numel(Q_set)
+        o = simulate(P, M, ctl{c}, mkScen('', 1.5, Ts, Q_set(k)/3600));
+        os_set(c,k) = max(0, max(o.y)/Q_set(k) - 1)*100;
+        ts_set(c,k) = settleTime(o.y, o.t, Q_set(k), 0.02*Q_set(k));
+    end
+    fprintf('%-22s%s |%s\n', labels{c}, sprintf(' %6.1f', os_set(c,:)), sprintf(' %6.3f', ts_set(c,:)));
+end
+
+%% Repeatability - the dips are small, so repeat them with other sensor noise
+n_seed = 20;  dips = zeros(n_seed, nc);
+for n = 1:n_seed
+    s3 = sc{3};  s3.seed = n;
+    for c = 1:nc
+        o = simulate(P, M, ctl{c}, s3);
+        dips(n,c) = dipMetrics(o.y, o.t, Q_target, t_dist, 0.005);
+    end
+end
+fprintf('\nLoad-step dip over %d noise seeds [%%]:\n%-22s %8s %8s\n', n_seed, 'ctrl','mean','std');
+for c = 1:nc, fprintf('%-22s %8.3f %8.3f\n', labels{c}, mean(dips(:,c)), std(dips(:,c))); end
+
+%% Where the actuator noise comes from, and what the observer does about it
+% silence one sensor at a time, then give the PI a plain low-pass filter at
+% the observer's own bandwidth
+Mi = M;  Mi.sig_i = 0;  My = M;  My.sig_y = 0;
+f1 = ctl{1};  f1.lpf = -p_obs(1);  f4 = ctl{4};  f4.lpf = -p_obs(1);
+runs = {'LQR, both sensors noisy',      ctl{3}, M;  ...
+        'LQR, perfect current sensor',  ctl{3}, Mi; ...
+        'LQR, perfect flow sensor',     ctl{3}, My; ...
+        'LQR + observer',               ctl{5}, M;  ...
+        'PI at the LQR gains + filter', f4,     M;  ...
+        'Standard PI + filter',         f1,     M};
+fprintf('\nActuator noise at 85 m^3/h (filter = %.0f rad/s low-pass on the flow signal):\n%-30s %8s %8s\n', ...
+        f1.lpf, '', 'u-std','dip[%]');
+u_std = zeros(1, size(runs,1));
+for k = 1:numel(u_std)
+    o = simulate(P, runs{k,3}, runs{k,2}, sc{3});
+    u_std(k) = std(o.u(o.t > 1 & o.t < t_dist(1)));
+    fprintf('%-30s %8.3f %8.2f\n', runs{k,1}, u_std(k), dipMetrics(o.y, o.t, Q_target, t_dist, 0.005));
+end
+o = Y{2,5};  m = o.t > 1;
+fprintf('observer error, rms: current %.1f mA (sensor noise %.0f), speed %.2f rad/s (sensor noise %.2f)\n', ...
+        rms(o.i(m) - o.xhat(1,m))*1e3, sig_i*1e3, rms(o.y(m)/3600/K_out - o.xhat(2,m)), sig_y/K_out);
 
 %% Feedforward sensitivity to load-measurement error
-% the alpha sweep below scales the whole feedforward term - that is a
-% feedforward-AUTHORITY sweep. this tests the measured-load assumption
-% itself: the feedforward sees tau*(1+eps) while the plant sees tau.
-fprintf('\nFF load-measurement error (filter clogging):\n%8s %8s %10s\n', 'eps','dip[%]','rec[0.5%]');
-eps_ff = [-0.2 0 0.2];
-Yff = cell(1, numel(eps_ff));
-for i = 1:numel(eps_ff)
-    cf = ctl{2};  cf.ffs = 1 + eps_ff(i);
-    Yff{i} = simulate(P, M, cf, sc{3});
-    [d, rec] = dipMetrics(Yff{i}.y, Yff{i}.t, Q_target, t_dist, 0.005);
-    fprintf('%8.2f %8.3f %10.3f\n', eps_ff(i), d, rec);
+% the feedforward sees tau*(1+eps) while the plant sees tau
+fprintf('\nFF load-measurement error (filter clogging, eps = 0 is the table above):\n%8s %8s %8s %10s\n', ...
+        'eps','dip[%]','rise[%]','rec[0.5%]');
+eps_ff = [-0.2 0.2];  Yff = cell(1,2);  err_ff = zeros(1,2);
+for k = 1:2
+    cf = ctl{2};  cf.ffs = 1 + eps_ff(k);
+    Yff{k} = simulate(P, M, cf, sc{3});
+    [d, rec, up] = dipMetrics(Yff{k}.y, Yff{k}.t, Q_target, t_dist, 0.005);
+    fprintf('%8.2f %8.3f %8.3f %10.3f\n', eps_ff(k), d, up, rec);
+    err_ff(k) = max(d, up);
 end
 
 %% PI gain grid - small step for the linear design, load step for rejection
-fprintf('\nPI gain grid (small step 80 -> 85 | filter clogging):\n%8s %9s %8s %8s %9s %8s | %8s %10s\n', ...
+fprintf('\nPI gain grid (small step 80 -> 85 | filter clogging):\n%8s %9s %8s %8s %8s %8s | %8s %10s\n', ...
         'Kp','Ki','rise','OS[%]','settle','u-std','dip[%]','rec[0.5%]');
 for Kp_t = [2000 4000 8000]
     for ratio = [4 8 16]
-        Ki_t = Kp_t*ratio;
-        cg = mkCtrl('PI', 'grid', 'Kp', Kp_t, 'Ki', Ki_t);
-        o  = simulate(P, M, cg, sc{1});
-        ys = o.y(k0:end);  ts = o.t(k0:end) - o.t(k0);
-        o3 = simulate(P, M, cg, sc{3});
-        [d, rec] = dipMetrics(o3.y, o3.t, Q_target, t_dist, 0.005);
-        fprintf('%8d %9d %8.4f %8s %9.4f %8.3f | %8.2f %10.3f\n', Kp_t, Ki_t, ...
-                riseTime(ys, ts, y0, Q_target), osStr(ys, y0, Q_target, dy), ...
-                settleTime(ys, ts, Q_target, 0.05*dy), std(o.u(o.t > 0.7)), d, rec);
+        cg = mkCtrl('PI', 'grid', 'Kp', Kp_t, 'Ki', Kp_t*ratio);
+        [tr, os, ts, ug] = stepMetrics(simulate(P, M, cg, sc{1}), t_step, Q_small, Q_target);
+        o = simulate(P, M, cg, sc{3});
+        [d, rec] = dipMetrics(o.y, o.t, Q_target, t_dist, 0.005);
+        fprintf('%8d %9d %8.4f %8.2f %8.4f %8.3f | %8.2f %10.3f\n', Kp_t, Kp_t*ratio, tr, os, ts, ug, d, rec);
     end
 end
 
 %% Parameter sensitivity - J and k_a at +/-50%, controllers held fixed
 % the plant is perturbed; every controller (and the observer's model)
 % keeps the nominal design. rise from the pre-disturbance window, dip from
-% the +4 mNm step. the observer is the one design with a model to be
-% wrong, so it is in the table.
+% the +4 mNm step.
 fprintf('\nSensitivity corners (controllers at nominal design, load step):\n');
 fprintf('%6s %6s | %7s %7s %7s %7s | %7s %7s %7s %7s\n', 'J','k_a', ...
         'PI','FF','LQR','OBS', 'PI','FF','LQR','OBS');
@@ -349,229 +394,218 @@ for fJ = [0.5 1.5]
 end
 
 %% Observer pole placement sweep - speed against noise
-% on an undisturbed run with an exact model the innovation is zero and the
-% poles are invisible, so the sweep uses the load step. the electrical
-% pole stays at the plant's; the mechanical-estimate pole is swept. faster
-% tracks the disturbance sooner and passes more sensor noise to the
-% actuator - u-std is that cost. the last entry slows the electrical mode
-% as well, to show what that costs.
+% the electrical pole stays at the plant's; the mechanical-estimate pole is
+% swept. the last entry slows the electrical mode as well, to show what
+% that costs.
 fprintf('\nObserver pole placement (filter clogging):\n%22s %8s %10s %8s\n', ...
         'poles (s-equiv)','dip[%]','rec[0.5%]','u-std');
 for pd = {[-500 p_el], [-2000 p_el], [-8000 p_el], [-20000 p_el], [-2000 -20000]}
-    Lo = place(Ad', C', exp(pd{1}*Ts))';
-    co = mkCtrl('OBS', 'sweep', 'K', K_lqr, 'L', Lo);
+    co = ctl{5};  co.L = place(Ad', C', exp(pd{1}*Ts))';
     o  = simulate(P, M, co, sc{3});
     [d, rec] = dipMetrics(o.y, o.t, Q_target, t_dist, 0.005);
-    fprintf('%10.0f %11.0f %8.3f %10.3f %8.3f\n', pd{1}, d, rec, std(o.u(o.t > 1 & o.t < 1.5)));
+    fprintf('%10.0f %11.0f %8.3f %10.3f %8.3f\n', pd{1}, d, rec, std(o.u(o.t > 1 & o.t < t_dist(1))));
 end
+
+%% Drive current limit - startup again with the current held to twice the rating
+Plim = P;  Plim.I_lim = 2*I_rated;
+fprintf('\nStartup with a %.2f A drive limit:\n%-22s %8s %8s %8s\n', Plim.I_lim, 'ctrl','rise','settle','peak i');
+for c = 1:nc
+    o = simulate(Plim, M, ctl{c}, sc{2});
+    fprintf('%-22s %8.3f %8.3f %8.2f\n', labels{c}, riseTime(o.y, o.t, 0, Q_target), ...
+            settleTime(o.y, o.t, Q_target, 0.02*Q_target), max(o.i));
+end
+
+%% Feedforward share sweep (small step)
+a = 0:0.1:1;  tr = zeros(size(a));  os = tr;  ts = tr;
+for k = 1:numel(a)
+    ca = ctl{2};  ca.alpha = a(k);
+    [tr(k), os(k), ts(k)] = stepMetrics(simulate(P, M, ca, sc{1}), t_step, Q_small, Q_target);
+end
+fprintf('\nFeedforward share (small step):\n%8s %8s %8s %8s\n', 'alpha','rise','OS[%]','settle');
+fprintf('%8.2f %8.4f %8.2f %8.4f\n', [a; tr; os; ts]);
+
+%% Self-check - the claims the README rests on; a change that breaks one stops here
+d_pi = max(cellfun(@(p, q) max(abs(p.y - q.y)), Y(:,3), Y(:,4)));
+d_obs = max(abs(Y{1,3}.y - Y{1,5}.y));
+assert(d_pi < 0.05, 'the LQR and the PI at its gains no longer match');
+assert(d_obs < 0.05, 'the observer version no longer steps like the LQR');
+assert(all(dips(:,2) < dips(:,3) & dips(:,3) < dips(:,1)), 'dip order FF < LQR < PI broken');
+assert(max(err_ff) < min(dips(:,3)), 'feedforward with a 20% load error no longer beats the LQR');
+assert(u_std(2) > 0.98*u_std(1) && u_std(4) < 0.5*u_std(1) && abs(u_std(5)/u_std(4) - 1) < 0.1, 'noise claims broken');
+assert(all(abs(ss_load(1:5) - Q_target) < 0.02) && ss_load(6) < Q_target - 0.5, 'offset under load changed');
+assert(all(os_set(3,:) < 3) && all(isfinite(ts_set(3,:))), 'the LQR no longer follows every setpoint');
+assert(ss_naive < 1, 'the LQR with Q = I starts now');
+fprintf(['\nself-check passed: against the LQR, the PI at its gains stays within %.3f m^3/h in all\n' ...
+         'four scenarios and the observer version within %.3f m^3/h on the small step\n'], d_pi, d_obs);
+diary off
 
 %% Plots
 if ~exist('figs','dir'), mkdir('figs'); end
-cols = {'b','g','r--','m-.','c','k--'};
+% the PI at the LQR gains is dotted over the LQR because the two coincide; the
+% voltage panels leave it out
+sty  = {{'Color','#257de0'}, {'Color','#f47230'}, {'Color','#00b894','LineWidth',3}, ...
+        {'Color','k','LineStyle',':'}, {'Color','#6a4ce2','LineStyle','--'}, {'Color','#777777','LineStyle','-.'}};
+volt = [3 1 2 6 5];      % noisiest first, so the quiet ones stay visible
 
-% all scenarios (startup, load, gust) with their disturbance traces
-f1 = figure('Color','w','Position',[50 50 1100 850]);
-if isprop(f1,'Theme'), f1.Theme = 'light'; end     % R2025b batch defaults to dark
-for s = 2:4
-    r = s - 1;
-    subplot(3,2,2*r-1); hold on; grid on;
-    for c = 1:nc, plot(Y{s,c}.t, Y{s,c}.y, cols{c}, 'LineWidth',1.4); end
-    yline(Q_target,'k:','Target');
-    ylabel('Flow [m^3/h]'); ylim([0 110]); title(sc{s}.name);
-    if r == 1, legend(labels,'Location','SouthEast'); end
-    if r == 3, xlabel('Time [s]'); end
-
-    subplot(3,2,2*r); grid on;
-    area(sc{s}.t, sc{s}.tau_d*1e3, 'FaceColor', [.85 .85 .85]);
-    ylabel('\tau_d [mNm]'); ylim([-3 6]);
-    if r == 3, xlabel('Time [s]'); end
-end
-delete(findall(f1,'Type','AxesToolbar'));
-exportgraphics(f1, 'figs/comparison.png', 'Resolution', 150, 'BackgroundColor','white');
-
-% zoomed views - startup and the load-step dip
-f3 = figure('Color','w','Position',[50 50 1100 420]);
-if isprop(f3,'Theme'), f3.Theme = 'light'; end
+% startup and the load-step dip
+f = newFig(1100, 420);
 subplot(1,2,1); hold on; grid on;
-for c = 1:nc, plot(Y{2,c}.t, Y{2,c}.y, cols{c}, 'LineWidth',1.4); end
+for c = 1:nc, plot(Y{2,c}.t, Y{2,c}.y, 'LineWidth',1.4, sty{c}{:}); end
 yline(Q_target,'k:','Target');
-xlim([0 0.6]); ylabel('Flow [m^3/h]'); xlabel('Time [s]');
+xlim([0 0.4]); ylim([0 100]); ylabel('Flow [m^3/h]'); xlabel('Time [s]');
 title('Startup (nominal load)'); legend(labels,'Location','SouthEast');
-
 subplot(1,2,2); hold on; grid on;
-for c = 1:nc, plot(Y{3,c}.t, Y{3,c}.y, cols{c}, 'LineWidth',1.4); end
-yline(Q_target,'k:','Target');
-% y-limits from the designs that hold the setpoint; the naive LQR sits a
-% few percent low and exits the frame, which is the point
-zwin = sc{3}.t >= 1.3 & sc{3}.t <= 2.3;
-yz = cellfun(@(o) [min(o.y(zwin)), max(o.y(zwin))], Y(3,[1 2 3 5 6]), 'UniformOutput', false);
-yz = vertcat(yz{:});
-xlim([1.3 2.3]); ylim([min(yz(:,1))-0.3, max(yz(:,2))+0.3]);
+for c = 1:nc, plot(Y{3,c}.t, Y{3,c}.y, 'LineWidth',1.4, sty{c}{:}); end
+yline(Q_target,'k:');
+xlim([1.4 2]); ylim([84 85.3]);
 ylabel('Flow [m^3/h]'); xlabel('Time [s]'); title('Load step at t = 1.5 s (zoom)');
-delete(findall(f3,'Type','AxesToolbar'));
-exportgraphics(f3, 'figs/zoom.png', 'Resolution', 150, 'BackgroundColor','white');
+saveFig(f, 'zoom.png');
+
+% load step and gust, each next to the disturbance that causes it
+f = newFig(1100, 640);  tiledlayout(2, 2, 'TileSpacing','compact', 'Padding','compact');
+h = gobjects(1, nc);
+for s = 3:4
+    span = [1 sc{s}.t(end)];
+    nexttile; hold on; grid on;
+    for c = 1:nc, h(c) = plot(Y{s,c}.t, Y{s,c}.y, 'LineWidth',1.4, sty{c}{:}); end
+    yline(Q_target,'k:');
+    xlim(span); ylim([84 86]); ylabel('Flow [m^3/h]'); xlabel('Time [s]'); title(sc{s}.name);
+    nexttile;
+    area(sc{s}.t, sc{s}.tau_d*1e3, 'FaceColor', [.85 .85 .85]); grid on;
+    xlim(span); ylim([-4 5]); ylabel('\tau_d [mNm]'); xlabel('Time [s]'); title('Load disturbance');
+end
+lg = legend(h, labels, 'NumColumns',nc);  lg.Layout.Tile = 'south';
+saveFig(f, 'comparison.png');
 
 % small-signal step: the linear comparison, with the control effort
-f5 = figure('Color','w','Position',[50 50 1100 620]);
-if isprop(f5,'Theme'), f5.Theme = 'light'; end
+f = newFig(1100, 620);
 subplot(2,1,1); hold on; grid on;
-for c = 1:nc, plot(Y{1,c}.t, Y{1,c}.y, cols{c}, 'LineWidth',1.4); end
-plot(Y{1,1}.t, Y{1,1}.Q_cmd, 'k:', 'LineWidth',1);
-xlim([0.15 0.6]); ylim([79.5 86]); ylabel('Flow [m^3/h]');
+for c = 1:nc, plot(Y{1,c}.t, Y{1,c}.y, 'LineWidth',1.4, sty{c}{:}); end
+plot(Y{1,1}.t, Y{1,1}.Q_cmd, 'k-', 'LineWidth',0.8);
+xlim([0.18 0.4]); ylim([79.5 86]); ylabel('Flow [m^3/h]');
 title('Small step 80 \rightarrow 85 m^3/h from the settled state (no saturation)');
 legend([labels, {'Command'}],'Location','SouthEast');
 subplot(2,1,2); hold on; grid on;
-for c = 1:nc, plot(Y{1,c}.t, Y{1,c}.u, cols{c}, 'LineWidth',1.2); end
-yline(Vmax,'k:','24 V rail');
-xlim([0.15 0.6]); ylabel('u [V]'); xlabel('Time [s]');
-delete(findall(f5,'Type','AxesToolbar'));
-exportgraphics(f5, 'figs/smallstep.png', 'Resolution', 150, 'BackgroundColor','white');
+for c = volt, plot(Y{1,c}.t, Y{1,c}.u, sty{c}{:}, 'LineWidth',1); end
+xlim([0.18 0.4]); ylabel('u [V]'); xlabel('Time [s]');
+saveFig(f, 'smallstep.png');
 
 % control effort during startup: the rail and the current it draws
-f6 = figure('Color','w','Position',[50 50 1100 620]);
-if isprop(f6,'Theme'), f6.Theme = 'light'; end
+f = newFig(1100, 620);
 subplot(2,1,1); hold on; grid on;
-for c = 1:nc, plot(Y{2,c}.t, Y{2,c}.u, cols{c}, 'LineWidth',1.2); end
-yline(V_ss,'k:','V_{ss}');
+for c = volt, plot(Y{2,c}.t, Y{2,c}.u, sty{c}{:}, 'LineWidth',1); end
+yline(V_ss,'k:','V_{ss}','LabelHorizontalAlignment','left');
 xlim([0 0.3]); ylim([0 26]); ylabel('u [V]'); title('Startup: terminal voltage and armature current');
-legend(labels,'Location','NorthEast');
 subplot(2,1,2); hold on; grid on;
-for c = 1:nc, plot(Y{2,c}.t, Y{2,c}.i, cols{c}, 'LineWidth',1.2); end
+for c = volt, plot(Y{2,c}.t, Y{2,c}.i, sty{c}{:}, 'LineWidth',1); end
 yline(I_rated,'k:','rated'); yline(I_stall,'k--','stall');
 xlim([0 0.3]); ylim([0 3.6]); ylabel('i [A]'); xlabel('Time [s]');
-delete(findall(f6,'Type','AxesToolbar'));
-exportgraphics(f6, 'figs/effort.png', 'Resolution', 150, 'BackgroundColor','white');
+legend(labels(volt),'Location','East');
+saveFig(f, 'effort.png');
 
 % feedforward measurement error vs the feedback-only LQR
-f4 = figure('Color','w','Position',[50 50 700 420]);
-if isprop(f4,'Theme'), f4.Theme = 'light'; end
-hold on; grid on;
-plot(Yff{2}.t, Yff{2}.y, 'g',   'LineWidth',1.4);
-plot(Yff{1}.t, Yff{1}.y, 'g--', 'LineWidth',1.4);
-plot(Yff{3}.t, Yff{3}.y, 'g:',  'LineWidth',1.4);
-plot(Y{3,3}.t, Y{3,3}.y, 'r--', 'LineWidth',1.4);
-yline(Q_target,'k:','Target');
-zw = sc{3}.t >= 1.4 & sc{3}.t <= 2.2;
-yy = [Yff{1}.y(zw); Yff{2}.y(zw); Yff{3}.y(zw); Y{3,3}.y(zw)];
-xlim([1.4 2.2]); ylim([min(yy(:))-0.1, max(yy(:))+0.1]);
-xlabel('Time [s]'); ylabel('Flow [m^3/h]');
+f = newFig(700, 420);  hold on; grid on;
+plot(Y{3,2}.t, Y{3,2}.y, 'LineWidth',1.6, sty{2}{:});
+plot(Yff{1}.t, Yff{1}.y, 'LineWidth',1.4, sty{2}{:}, 'LineStyle','--');
+plot(Yff{2}.t, Yff{2}.y, 'LineWidth',1.4, sty{2}{:}, 'LineStyle',':');
+plot(Y{3,3}.t, Y{3,3}.y, sty{3}{:}, 'LineWidth',1.4);
+yline(Q_target,'k:');
+xlim([1.4 2]); xlabel('Time [s]'); ylabel('Flow [m^3/h]');
 title('Load step: feedforward seeing \tau(1+\epsilon) vs LQR');
 legend({'FF, \epsilon = 0','FF, \epsilon = -0.2','FF, \epsilon = +0.2','LQR (Bryson)'}, 'Location','SouthEast');
-delete(findall(f4,'Type','AxesToolbar'));
-exportgraphics(f4, 'figs/ff_error.png', 'Resolution', 150, 'BackgroundColor','white');
+saveFig(f, 'ff_error.png');
 
-%% Feedforward scaling sweep (startup)
-a  = 0.5:0.05:1.0;
-rt = zeros(size(a));  os = zeros(size(a));
-for k = 1:numel(a)
-    ca = ctl{2};  ca.alpha = a(k);
-    o  = simulate(P, M, ca, sc{2});
-    rt(k) = riseTime(o.y, o.t, 0, Q_target);
-    os(k) = (max(o.y) - Q_target)/Q_target*100;
-end
-fprintf('\nfeedforward sweep (startup):\n%8s %8s %8s\n', 'alpha','rise','OS[%]');
-fprintf('%8.2f %8.3f %8.2f\n', [a; rt; os]);
-
-f2 = figure('Color','w');
-if isprop(f2,'Theme'), f2.Theme = 'light'; end
-yyaxis left;  plot(a, rt, 'LineWidth',1.5); ylabel('Rise time [s]');
-yyaxis right; plot(a, os, 'LineWidth',1.5); ylabel('Overshoot [%]');
-xlabel('\alpha'); grid on; title('Feedforward scaling tradeoff');
-delete(findall(f2,'Type','AxesToolbar'));
-exportgraphics(f2, 'figs/ff_sweep.png', 'Resolution', 150, 'BackgroundColor','white');
+% feedforward share: settling time and overshoot
+f = newFig(900, 360);
+subplot(1,2,1); plot(a, ts*1e3, 'o-', 'LineWidth',1.5, sty{2}{:}); grid on;
+xline(alpha_ff,'k:','used'); xlabel('\alpha'); ylabel('Settling time [ms]'); title('Small step: settling to 5%');
+subplot(1,2,2); plot(a, os, 'o-', 'LineWidth',1.5, sty{2}{:}); grid on;
+xline(alpha_ff,'k:','used'); yline(5,'k--','5% band');
+xlabel('\alpha'); ylabel('Overshoot [%]'); title('Small step: overshoot');
+saveFig(f, 'ff_sweep.png');
 
 
 %% ---------------------------------------------------------------------
 function c = mkCtrl(mode, label, varargin)
-    c = struct('mode',mode, 'label',label, 'Kp',0, 'Ki',0, 'alpha',0, ...
-               'ffs',1, 'K',[], 'L',[], 'G',0);
+    % b      how much of the command the P term sees (1 = plain PI, 0 = none)
+    % alpha  share of the commanded-flow voltage fed forward
+    % ffs    gain on the measured load torque, 0 = not measured
+    % lpf    low-pass on the flow measurement [rad/s], Inf = none
+    c = struct('mode',mode, 'label',label, 'Kp',0, 'Ki',0, 'b',1, 'alpha',0, ...
+               'ffs',0, 'lpf',Inf, 'K',[], 'L',[], 'G',0);
     for k = 1:2:numel(varargin), c.(varargin{k}) = varargin{k+1}; end
 end
 
 
-function s = mkScen(name, T, Ts, Q_op)
+function s = mkScen(name, T, Ts, Q_cmd)
     s.name  = name;  s.t = 0:Ts:T;  s.N = numel(s.t);
-    s.Q_cmd = Q_op*ones(1, s.N);  s.tau_d = zeros(1, s.N);
-    s.x0 = [0; 0];  s.preload = false;  s.seed = 0;  s.t_step = 0;
+    s.Q_cmd = Q_cmd*ones(1, s.N);  s.tau_d = zeros(1, s.N);
+    s.x0 = [0; 0];  s.seed = 0;
 end
 
 
 function [x0, u0] = equilibrium(Q, M)
-    % steady state of the NONLINEAR plant at flow Q, zero disturbance
+    % steady state of the nonlinear plant at flow Q (scalar or row vector);
+    % friction as in plantDeriv, so a fan at rest needs 0 V
     w0 = Q/M.K_out;
-    i0 = (M.k_a*w0^2 + M.tau_c)/M.Kt;
+    i0 = (M.k_a*w0.^2 + M.tau_c*tanh(w0/0.5))/M.Kt;
     u0 = M.R*i0 + M.Ke*w0;
     x0 = [i0; w0];
 end
 
 
-function V = ffVolt(Qc, tau, ffs, M)
-    % inverse dynamics at the commanded flow: nominal static load plus
-    % the (scaled) measured disturbance torque
-    w_ref = Qc/M.K_out;
-    V = M.R*((M.k_a*w_ref^2 + M.tau_c + ffs*tau)/M.Kt) + M.Ke*w_ref;
-end
-
-
-function dx = plantDeriv(x, u, tau_d, R, L, Kt, Ke, J, k_a, tau_c)
+function [di, dw] = plantDeriv(i, w, u, tau_d, R, L, Kt, Ke, J, k_a, tau_c)
     % the truth: w^2 aero load and Coulomb friction (smoothed at |w| < 0.5)
-    i = x(1);  w = x(2);
-    dx = [(u - R*i - Ke*w)/L;
-          (Kt*i - k_a*w*abs(w) - tau_c*tanh(w/0.5) - tau_d)/J];
+    di = (u - R*i - Ke*w)/L;
+    dw = (Kt*i - k_a*w*abs(w) - tau_c*tanh(w/0.5) - tau_d)/J;
 end
 
 
 function o = simulate(P, M, c, s)
-    R = P.R; L = P.L; Kt = P.Kt; Ke = P.Ke; J = P.J; k_a = P.k_a; tau_c = P.tau_c; Vmax = P.Vmax;
-    Ad = M.Ad; Bd = M.Bd; C = M.C; x_op = M.x_op; V_ss = M.V_ss; Q_op = M.Q_op; K_out = M.K_out;
-    Ts = M.Ts; nsub = M.nsub; dt = Ts/nsub;
-    N = s.N;  x = s.x0;  dxh = [0; 0];  xi = 0;
+    R = P.R; L = P.L; Kt = P.Kt; Ke = P.Ke; J = P.J; k_a = P.k_a; tau_c = P.tau_c;
+    K_out = M.K_out;  x_op = M.x_op;  Ts = M.Ts;  dt = Ts/M.nsub;  N = s.N;
+    i = s.x0(1);  w = s.x0(2);
 
     rng(s.seed);                        % same noise sequence for every controller
     ny = M.sig_y*randn(1, N);
     ni = M.sig_i*randn(1, N);
+    yf = K_out*w;  af = 1 - exp(-c.lpf*Ts);
+    [~, u_ff] = equilibrium(s.Q_cmd, M);    % voltage that holds the command
 
-    % integrator preload: start holding the initial equilibrium exactly,
-    % so a reference step tests the design, not the controller switch-on
-    if s.preload
-        [~, u0] = equilibrium(C*x, M);
-        dx0 = x - x_op;
-        switch c.mode
-            case 'PI',  xi = u0/c.Ki;
-            case 'FF',  xi = (u0 - c.alpha*ffVolt(s.Q_cmd(1), 0, c.ffs, M))/c.Ki;
-            case {'LQR','OBS'}
-                xi = (u0 + c.K(1:2)*dx0)/(-c.K(3));  dxh = dx0;
-        end
+    % every controller starts in steady state at the initial flow, so a step
+    % tests the design and not the switch-on
+    [~, u0] = equilibrium(K_out*w, M);  dxh = s.x0 - x_op;
+    switch c.mode
+        case 'PI',          xi = ((1 - c.alpha)*u0 + (1 - c.b)*c.Kp*K_out*w)/c.Ki;
+        case {'LQR','OBS'}, xi = -(u0 + c.K(1:2)*dxh)/c.K(3);
+        otherwise,          xi = 0;
     end
 
-    y = zeros(1,N); u = zeros(1,N); iA = zeros(1,N); w = zeros(1,N); xh = zeros(2,N);
+    y = zeros(1,N); u = zeros(1,N); iA = zeros(1,N); xh = zeros(2,N);
     for k = 1:N
-        y(k) = C*x;  iA(k) = x(1);  w(k) = x(2);  xh(:,k) = dxh + x_op;
+        y(k) = K_out*w;  iA(k) = i;  xh(:,k) = dxh + x_op;
 
-        ym = y(k) + ny(k);              % the flow measurement, noisy
-        Qc = s.Q_cmd(k);  e = Qc - ym;
+        yf = yf + af*(y(k) + ny(k) - yf);   % flow measurement, noisy
+        dxm = [i + ni(k); yf/K_out] - x_op; % what the two sensors report
+        e  = s.Q_cmd(k) - yf;
 
         switch c.mode
-            case 'PI'
-                uc = c.Kp*e + c.Ki*xi;
-            case 'FF'
-                uc = c.Kp*e + c.Ki*xi + c.alpha*ffVolt(Qc, s.tau_d(k), c.ffs, M);
+            case 'PI'                   % one sensor
+                uc = c.Kp*(c.b*s.Q_cmd(k) - yf) + c.Ki*xi ...
+                     + c.alpha*u_ff(k) + c.ffs*M.R/M.Kt*s.tau_d(k);
             case 'LQR'                  % two sensors: current and speed
-                dxm = [x(1) + ni(k) - x_op(1);  ym/K_out - x_op(2)];
-                uc  = -c.K*[dxm; xi];
+                uc = -c.K*[dxm; xi];
             case 'OBS'                  % one sensor: control from the ESTIMATE
-                uc  = -c.K*[dxh; xi];
+                uc = -c.K*[dxh; xi];
             case 'PP'                   % two sensors, no integral state
-                dxm = [x(1) + ni(k) - x_op(1);  ym/K_out - x_op(2)];
-                uc  = V_ss - c.K*dxm + c.G*(Qc - Q_op);
+                uc = M.V_ss - c.K*dxm + c.G*(s.Q_cmd(k) - M.Q_op);
         end
 
-        us = min(Vmax, max(0, uc));  u(k) = us;
+        % the drive: 0 V to the rail, and no more than I_lim through R
+        us = max(0, min(uc, min(P.Vmax, R*P.I_lim + Ke*w)));  u(k) = us;
 
         % conditional integration - without this the integrator charges
-        % through the startup clamp and dumps it as overshoot on release.
-        % the integrator is left at zero when the rail releases, which is
-        % why startup rise times are not the linear designs' rise times.
+        % through the startup clamp and dumps it as overshoot on release
         if ~(us ~= uc && e*(uc - us) > 0)
             xi = xi + Ts*e;
         end
@@ -579,21 +613,22 @@ function o = simulate(P, M, c, s)
         % observer: driven by the DELIVERED input and the measurement only;
         % no disturbance term - it does not know the load
         if strcmp(c.mode, 'OBS')
-            dxh = Ad*dxh + Bd*(us - V_ss) + c.L*((ym - Q_op) - C*dxh);
+            dxh = M.Ad*dxh + M.Bd*(us - M.V_ss) + c.L*((yf - M.Q_op) - K_out*dxh(2));
         end
 
         % plant: RK4 over the control period with the input held
         td = s.tau_d(k);
-        for m = 1:nsub
-            a1 = plantDeriv(x,             us, td, R, L, Kt, Ke, J, k_a, tau_c);
-            a2 = plantDeriv(x + 0.5*dt*a1, us, td, R, L, Kt, Ke, J, k_a, tau_c);
-            a3 = plantDeriv(x + 0.5*dt*a2, us, td, R, L, Kt, Ke, J, k_a, tau_c);
-            a4 = plantDeriv(x + dt*a3,     us, td, R, L, Kt, Ke, J, k_a, tau_c);
-            x  = x + dt/6*(a1 + 2*a2 + 2*a3 + a4);
+        for m = 1:M.nsub
+            [a1, b1] = plantDeriv(i,             w,             us, td, R, L, Kt, Ke, J, k_a, tau_c);
+            [a2, b2] = plantDeriv(i + 0.5*dt*a1, w + 0.5*dt*b1, us, td, R, L, Kt, Ke, J, k_a, tau_c);
+            [a3, b3] = plantDeriv(i + 0.5*dt*a2, w + 0.5*dt*b2, us, td, R, L, Kt, Ke, J, k_a, tau_c);
+            [a4, b4] = plantDeriv(i + dt*a3,     w + dt*b3,     us, td, R, L, Kt, Ke, J, k_a, tau_c);
+            i = i + dt/6*(a1 + 2*a2 + 2*a3 + a4);
+            w = w + dt/6*(b1 + 2*b2 + 2*b3 + b4);
         end
     end
 
-    o.t = s.t;  o.y = y*3600;  o.u = u;  o.i = iA;  o.w = w;  o.xhat = xh;
+    o.t = s.t;  o.y = y*3600;  o.u = u;  o.i = iA;  o.xhat = xh;
     o.Q_cmd = s.Q_cmd*3600;     % m^3/s -> m^3/h for display
 end
 
@@ -606,19 +641,31 @@ end
 
 
 function ts = settleTime(y, t, target, band)
-    out = find(abs(y - target) > band);
-    if isempty(out), ts = 0; else, ts = t(out(end)); end
+    % last time outside the band; Inf if the trace ends outside it
+    k = find(abs(y - target) > band, 1, 'last');
+    if isempty(k), ts = 0; elseif k == numel(y), ts = Inf; else, ts = t(k); end
 end
 
 
-function s = osStr(y, y0, y1, denom)
-    % overshoot past y1 as a percentage of denom; n/a for a trace that
-    % never gets within 10% of the step, 0 for one that never passes y1
-    if max(y) < y0 + 0.9*(y1 - y0)
-        s = 'n/a';
-    else
-        s = sprintf('%.2f', max(0, max(y) - y1)/denom*100);
-    end
+function [tr, os, ts, un] = stepMetrics(o, t0, y0, y1)
+    % rise 10-90%, overshoot and 5% settling, all relative to the step
+    % y0 -> y1 at t0; un is the voltage jitter once settled
+    k  = o.t >= t0;  y = o.y(k);  t = o.t(k) - t0;
+    tr = riseTime(y, t, y0, y1);
+    os = max(0, max(y) - y1)/(y1 - y0)*100;
+    ts = settleTime(y, t, y1, 0.05*(y1 - y0));
+    un = std(o.u(o.t > t0 + 0.5));
+end
+
+
+function [d, rec, up] = dipMetrics(y, t, target, win, tol)
+    % largest drop and largest rise [%] while the load is on, and the time
+    % to get back within tol of the target (Inf if it never does)
+    pre = y(find(t < win(1), 1, 'last'));
+    idx = t >= win(1) & t <= win(2);
+    d   = (pre - min(y(idx)))/pre*100;
+    up  = (max(y(idx)) - pre)/pre*100;
+    rec = settleTime(y(idx), t(idx) - win(1), target, tol*target);
 end
 
 
@@ -635,13 +682,13 @@ function s = poleStr(p)
 end
 
 
-function [d, rec] = dipMetrics(y, t, target, win, tol)
-    pre = y(find(t < win(1), 1, 'last'));
-    idx = t >= win(1) & t <= win(2);
-    d   = (pre - min(y(idx)))/pre*100;
+function f = newFig(w, h)
+    f = figure('Color','w', 'Position',[50 50 w h]);
+    if isprop(f,'Theme'), f.Theme = 'light'; end     % R2025b batch defaults to dark
+end
 
-    % onset transient only - searching past win(2) would measure the
-    % release step instead
-    late = find(idx & abs(y - target) > tol*target, 1, 'last');
-    if isempty(late), rec = 0; else, rec = t(late) - win(1); end
+
+function saveFig(f, name)
+    set(findall(f,'Type','axes'), 'Toolbar',[]);
+    exportgraphics(f, fullfile('figs',name), 'Resolution',150, 'BackgroundColor','white');
 end
