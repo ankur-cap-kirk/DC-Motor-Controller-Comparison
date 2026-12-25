@@ -1,9 +1,10 @@
-% Duct fan speed control: PI, feedforward PI, LQR, LQR with observer and pole
-% placement on the same simulated fan.
+% Duct fan control: PI, feedforward PI, LQR, LQR with observer and pole placement
+% on the same simulated fan.
 %
-% Plant: nonlinear (fan torque k_a*w^2, Coulomb friction), RK4 at 20 us.
-% Controllers: discrete at 10 kHz, 0-24 V, noisy sensors. Flow is worked out
-% from shaft speed, so this is speed control shown in m^3/h (see README).
+% Plant: nonlinear motor and fan (torque k_a*w^2, Coulomb friction) and the air in
+% the duct. Controllers: discrete at 10 kHz, 0-24 V, noisy sensors. The main study
+% controls the fan speed, shown as the flow it gives in a clean duct [m^3/h]. The
+% filter study controls the airflow itself (see README).
 %
 % A. Guruprasad, June 2026. Revised December 2026.
 
@@ -20,11 +21,18 @@ Vmax  = 24;        I_rated = 0.846;     % [V], [A]
 % 80 mm axial impeller on the motor shaft: estimates, not data
 J     = 5.8e-7 + 0.5*0.020*0.040^2;     % rotor + impeller as a 20 g, 40 mm solid disc
 w_op  = 4000*2*pi/60;                   % 4000 rpm moves 85 m^3/h
-K_out = 85/3600/w_op;                   % fan law, flow ~ speed [m^3/s per rad/s]
+Q_op  = 85/3600;
+K_out = Q_op/w_op;                      % fan law, flow ~ speed [m^3/s per rad/s]
 k_a   = 8.0e-3/w_op^2;                  % fan law, torque = k_a*w^2, 8 mNm at 4000 rpm
+% fan pressure f_a*w^2 - f_b*Q^2 through the two datasheet points of a real 80 mm
+% fan (NMB 08038RA-12N-EL, 4500 rpm): 115 Pa at zero flow, 105 m^3/h in free air
+f_a   = 115/(4500*2*pi/60)^2;
+f_b   = 115/(105/3600)^2;
+K_d   = f_a*w_op^2/Q_op^2 - f_b;        % clean duct and filter take K_d*Q^2
+m_air = 1.2*1/(pi*0.040^2);             % air inertia, density*length/area, 1 m of duct
 I_ss  = (k_a*w_op^2 + tau_c)/Kt;
 V_ss  = R*I_ss + Ke*w_op;
-fprintf('operating point: %.1f mNm, %.3f A, %.2f V\n', Kt*I_ss*1e3, I_ss, V_ss);
+fprintf('operating point: %.1f mNm, %.3f A, %.2f V, %.0f Pa\n', Kt*I_ss*1e3, I_ss, V_ss, K_d*Q_op^2);
 assert(abs(Kt - Ke)/Kt < 0.01, 'Kt and Ke are the same constant in SI: check the units');
 assert(I_ss < I_rated && V_ss < Vmax, 'the operating point exceeds the ratings');
 
@@ -75,37 +83,57 @@ Kp    = (2*zeta*wn*tau_m - 1)/kdc;
 Ki    = wn^2*tau_m/kdc;
 fprintf('PI: Kp = %.0f V/(m^3/s), Ki = %.0f V/m^3\n', Kp, Ki);
 
+%% PI and LQR on the airflow, which follows the speed with a lag tau_air
+tau_air = m_air*Q_op/(2*f_a*w_op^2);
+Kp_air  = tau_m/(2*kdc*tau_air);        % magnitude optimum: the zero cancels tau_m, the
+Ki_air  = Kp_air/tau_m;                 % rest is second order with a damping of 0.7
+sys3    = c2d(ss([A, [0; 0]; 0, K_out/tau_air, -1/tau_air], [B; 0], [0 0 1], 0), Ts);
+Ab = [sys3.A, zeros(3,1); 0 0 -Ts 1];
+Bb = [sys3.B; 0];
+K_air   = dlqr(Ab, Bb, diag(1./[3, 40, 40*K_out, 2.8e-5].^2), 1/(Vmax - V_ss)^2);    % weights as above
+fast    = 8.6;                          % with gains this much higher the PI is as noisy as this LQR
+fprintf('air lag %.0f ms; PI on airflow: Kp = %.0f, Ki = %.0f; LQR: K = %s\n', tau_air*1e3, Kp_air, Ki_air, mat2str(K_air, 3));
+
 %% Loop margins, broken at the plant input
 Aobs  = [Ad - L_obs*C - Bd*K_lqr(1:2), -Bd*K_lqr(3); 0 0 1];    % flow in, -u out
-loops = {'PI',             tf([Kp, Ki*Ts - Kp], [1, -1], Ts)*sysd; ...
-         'LQR',            ss(Aa, Ba, K_lqr, 0, Ts); ...
-         'LQR + observer', ss(Aobs, [L_obs; -Ts], K_lqr, 0, Ts)*sysd};
-for k = 1:3
-    [gm, pm, ~, wc] = margin(loops{k,2});
-    fprintf('%-14s margins: %.1f dB, %.1f deg, crossover %.1f rad/s\n', loops{k,1}, 20*log10(gm), pm, wc);
+piz   = @(Kp, Ki) tf([Kp, Ki*Ts - Kp], [1, -1], Ts);
+loops = {'PI',                     piz(Kp, Ki)*sysd; ...
+         'LQR',                    ss(Aa, Ba, K_lqr, 0, Ts); ...
+         'LQR + observer',         ss(Aobs, [L_obs; -Ts], K_lqr, 0, Ts)*sysd; ...
+         'PI on airflow',          piz(Kp_air, Ki_air)*sys3; ...
+         'PI on airflow, fast',    piz(fast*Kp_air, fast*Ki_air)*sys3; ...
+         'LQR on airflow + speed', ss(Ab, Bb, K_air, 0, Ts); ...
+         '  without the speed',    ss(Ab, Bb, K_air.*[1 0 1 1], 0, Ts)};
+pm = zeros(1, 7);
+for k = 1:7
+    [gm, pm(k), ~, wc] = margin(loops{k,2});
+    fprintf('%-22s margins: %.1f dB, %.1f deg, crossover %.1f rad/s\n', loops{k,1}, 20*log10(gm), pm(k), wc);
 end
 
 %% Model, controllers and scenarios
 % M is what the controllers know. the real fan is M too, unless a study changes it
 M = struct('R',R, 'L',L, 'Kt',Kt, 'Ke',Ke, 'J',J, 'k_a',k_a, 'tau_c',tau_c, 'Vmax',Vmax, 'I_lim',Inf, ...
            'Ad',Ad, 'Bd',Bd, 'x_op',[I_ss; w_op], 'V_ss',V_ss, 'K_out',K_out, 'Ts',Ts, 'nsub',5, ...
+           'f_a',f_a, 'f_b',f_b, 'K_d',K_d, 'm_air',m_air, ...
            'sig_y',0.25/3600, 'sig_i',0.010);   % sensor noise, 1 sigma: 0.25 m^3/h, 10 mA
 
 % b: share of the command the P term sees.  alpha: share of the holding voltage fed
-% forward.  ff: gain on the measured load.  lpf: low-pass on the flow signal [rad/s]
+% forward.  ff: gain on the measured load.  lpf: low-pass on the flow signal [rad/s].
+% air: 1 = controls the airflow, 0 = the speed
 ctl = repmat(struct('name','Standard PI', 'Kp',Kp, 'Ki',Ki, 'b',1, 'alpha',0, 'ff',0, ...
-                    'lpf',Inf, 'K',[], 'L',[], 'G',0), 1, 6);
+                    'lpf',Inf, 'K',[], 'L',[], 'G',0, 'air',0), 1, 6);
 ctl(2).name = 'Feedforward PI';          ctl(2).alpha = 0.6;     ctl(2).ff = 1;
 ctl(3).name = 'LQR (Bryson)';            ctl(3).K = K_lqr;
 ctl(4).name = 'PI at the LQR gains';     ctl(4).Kp = pi_lqr(1);  ctl(4).Ki = pi_lqr(2);  ctl(4).b = 0;
 ctl(5).name = 'LQR + observer';          ctl(5).K = K_lqr;       ctl(5).L = L_obs;
 ctl(6).name = 'Pole place + prefilter';  ctl(6).K = [K_pp, 0];   ctl(6).G = G_pp;
 
-% command Q [m^3/h], load torque tau_d [N.m], starting flow Q0 [m^3/h]
-scen = @(T) struct('t',0:Ts:T, 'Q',85 + 0*(0:Ts:T), 'tau_d',0*(0:Ts:T), 'Q0',0, 'seed',0);
+% command Q [m^3/h], load torque tau_d [N.m], duct and filter resistance clog [x clean],
+% starting flow Q0 [m^3/h]
+scen = @(T) struct('t',0:Ts:T, 'Q',85 + 0*(0:Ts:T), 'tau_d',0*(0:Ts:T), 'clog',1 + 0*(0:Ts:T), 'Q0',0, 'seed',0);
 sc   = [scen(1), scen(1.5), scen(3), scen(4)];      % small step, startup, load step, gust
 sc(1).Q(sc(1).t < 0.2) = 80;  sc(1).Q0 = 80;
-sc(3).tau_d(sc(3).t > 1.5 & sc(3).t < 2.75) = 4e-3;             % "clogged filter"
+sc(3).tau_d(sc(3).t > 1.5 & sc(3).t < 2.75) = 4e-3;
 rng(1);  g = filter(Ts/0.05, [1, Ts/0.05 - 1], randn(size(sc(4).t)));   % 50 ms low-pass
 sc(4).tau_d = 1.5e-3*sin(3*sc(4).t) + 6e-4*g/std(g);
 
@@ -210,6 +238,29 @@ for fJ = [0.5 1.5]
     end
 end
 
+%% The filter clogs: duct and filter 5 times harder to blow through, then slowly up to 14 times
+fc = ctl([1 3 1 1 3]);
+[fc.name] = deal('PI on speed', 'LQR on speed', 'PI on airflow', 'PI on airflow, fast', 'LQR on airflow + speed');
+[fc(3:5).air] = deal(1);
+fc(3).Kp = Kp_air;       fc(3).Ki = Ki_air;
+fc(4).Kp = fast*Kp_air;  fc(4).Ki = fast*Ki_air;
+fc(5).K = K_air;
+jump = scen(3);  jump.clog(jump.t > 1.5) = 5;
+X = cell(1, 5);  air = zeros(1, 5);  back = air;
+fprintf('\nFilter 5 times harder to blow through: real airflow\n%-22s %8s %8s %8s %8s %8s\n', ...
+        '', 'flow','drop[%]','back[s]','rpm','u noise');
+for c = 1:5
+    o = simulate(M, M, fc(c), jump);  X{c} = o;
+    [d, ~, back(c)] = dipMetrics(with(o, 'y', o.q));
+    air(c) = mean(o.q(o.t > 2.5));
+    fprintf('%-22s %8.1f %8.1f %8.3f %8.0f %8.3f\n', fc(c).name, air(c), d, back(c), ...
+            mean(o.rpm(o.t > 2.5)), std(o.u(o.t > 1 & o.t < 1.5)));
+end
+slow  = scen(14);  slow.Q0 = 85;  slow.clog = max(1, slow.t);
+Z     = {simulate(M, M, fc(1), slow), simulate(M, M, fc(3), slow)};
+limit = slow.clog(find(Z{2}.q < 0.99*85, 1));
+fprintf('clogging slowly: airflow control holds 85 m^3/h (within 1%%) up to %.1f times\n', limit);
+
 %% Observer pole sweep
 fprintf('\nObserver poles\n%8s %8s %8s %8s\n', '','','dip[%]','u noise');
 for p = [-500 -2000 -8000 -20000 -2000; p_el p_el p_el p_el -20000]
@@ -238,6 +289,8 @@ assert(u_std(2) > 0.98*u_std(1) && u_std(4) < 0.5*u_std(1) && abs(u_std(5)/u_std
 assert(all(abs(held(1:5) - 85) < 0.02) && held(6) < 84.5, 'offset under load changed');
 assert(all(os(3,:) < 3) && all(isfinite(ts(3,:))), 'the LQR no longer follows every setpoint');
 assert(naive < 1, 'the LQR with Q = I starts now');
+assert(all(air(1:2) < 70) && all(abs(air(3:5) - 85) < 0.1), 'only airflow control should hold the airflow');
+assert(pm(6) > 2*pm(5) && back(5) < 0.7*back(4), 'on the airflow the LQR no longer beats an equally noisy PI');
 fprintf('\nself-check passed: PI at the LQR gains within %.3f m^3/h of the LQR, observer within %.3f\n', d_pi, d_obs);
 diary off
 
@@ -280,6 +333,15 @@ title('Load step: feedforward seeing \tau(1+\epsilon) vs LQR');
 legend({'FF, \epsilon = 0','FF, \epsilon = -0.2','FF, \epsilon = +0.2','LQR (Bryson)'}, 'Location','SouthEast');
 saveFig(f, 'ff_error.png');
 
+f = newFig(1100, 420);
+pis = {sty{1}, sty{1}, [sty{1} {'LineStyle','--'}], [sty{1} {'LineStyle',':'}], sty{3}(1:2)};
+subplot(1,2,1);  h = panel(Z, 'q', 1:2, pis([1 3]), [1 14], [40 95], 'Real airflow [m^3/h]');  title('The filter clogs slowly');
+xline(limit, 'k:', 'motor at 24 V', 'LabelOrientation','horizontal');  xlabel('Resistance of duct and filter, times clean');
+legend(h, {fc([1 3]).name}, 'Location','SouthWest');
+subplot(1,2,2);  h = panel(X, 'q', [1 3 4 5], pis, [1.4 2.2], [60 90], 'Real airflow [m^3/h]');
+title('5 times harder to blow through at t = 1.5 s');  legend(h, {fc([1 3 4 5]).name}, 'Location','East');
+saveFig(f, 'filter.png');
+
 f = newFig(1100, 620);
 subplot(2,1,1);  panel(Y(2,:), 'u', volt, sty, [0 0.3], [0 26], 'u [V]');  title('Startup: voltage and current');
 yline(V_ss, 'k:', 'V_{ss}', 'LabelHorizontalAlignment','left');
@@ -298,10 +360,11 @@ function o = simulate(P, M, c, s)
     % P is the real fan, M the model the controllers know
     R = P.R; L = P.L; Kt = P.Kt; Ke = P.Ke; J = P.J; k_a = P.k_a; tau_c = P.tau_c;
     K_out = M.K_out;  Q_op = K_out*M.x_op(2);  Ts = M.Ts;  dt = Ts/M.nsub;
-    Q = s.Q/3600;  N = numel(Q);
+    Q = s.Q/3600;  N = numel(Q);  q = s.Q0/3600;
     rng(s.seed);                        % same noise sequence for every controller
     ny = M.sig_y*randn(1, N);
     ni = M.sig_i*randn(1, N);
+    nq = M.sig_y*randn(1, N);           % airflow sensor, as good as the speed sensor
 
     % every controller starts in steady state at the initial flow. an LQR whose
     % integrator starts at zero heads for 85 m^3/h first, whatever was commanded
@@ -309,18 +372,25 @@ function o = simulate(P, M, c, s)
     [~, u_ff] = equilibrium(Q, M);      % voltage that holds the command
     i = x0(1);  w = x0(2);  dxh = x0 - M.x_op;  xi = 0;
     yf = K_out*w;  af = 1 - exp(-c.lpf*Ts);
-    if isempty(c.K),     xi = ((1 - c.alpha)*u0 + (1 - c.b)*c.Kp*yf)/c.Ki;
-    elseif c.K(3) ~= 0,  xi = (M.V_ss - u0 - c.K(1:2)*dxh)/c.K(3);  end
+    dx = dxh;  if c.air, dx = [dxh; q - Q_op]; end
+    if isempty(c.K),       xi = ((1 - c.alpha)*u0 + (1 - c.b)*c.Kp*yf)/c.Ki;
+    elseif c.K(end) ~= 0,  xi = (M.V_ss - u0 - c.K(1:end-1)*dx)/c.K(end);  end
 
-    y = zeros(1, N);  u = y;  cur = y;
+    y = zeros(1, N);  u = y;  cur = y;  qa = y;
     for k = 1:N
-        y(k) = K_out*w;  cur(k) = i;
-        yf = yf + af*(y(k) + ny(k) - yf);           % measured flow
+        y(k) = K_out*w;  cur(k) = i;  qa(k) = q;
+        if c.air, yf = q + nq(k); else, yf = yf + af*(y(k) + ny(k) - yf); end      % measured flow
         e  = Q(k) - yf;
         if isempty(c.K)                             % PI
             uc = c.Kp*(c.b*Q(k) - yf) + c.Ki*xi + c.alpha*u_ff(k) + c.ff*M.R/M.Kt*s.tau_d(k);
         else                                        % state feedback, on the estimate or the sensors
-            if isempty(c.L), dx = [i + ni(k); yf/K_out] - M.x_op; else, dx = dxh; end
+            if ~isempty(c.L)
+                dx = dxh;
+            elseif c.air
+                dx = [i + ni(k); w + ny(k)/K_out; yf] - [M.x_op; Q_op];
+            else
+                dx = [i + ni(k); yf/K_out] - M.x_op;
+            end
             uc = M.V_ss - c.K*[dx; xi] + c.G*(Q(k) - Q_op);
         end
         us = max(0, min([uc, P.Vmax, R*P.I_lim + Ke*w]));  u(k) = us;
@@ -340,8 +410,9 @@ function o = simulate(P, M, c, s)
             i = i + dt/6*(a1 + 2*a2 + 2*a3 + a4);
             w = w + dt/6*(b1 + 2*b2 + 2*b3 + b4);
         end
+        q = q + Ts*(P.f_a*w^2 - (P.f_b + s.clog(k)*P.K_d)*q*abs(q))/P.m_air;       % the air is slow: one step
     end
-    o = struct('t',s.t, 'y',y*3600, 'u',u, 'i',cur);
+    o = struct('t',s.t, 'y',y*3600, 'q',qa*3600, 'rpm',y/K_out*30/pi, 'u',u, 'i',cur);
 end
 
 function [di, dw] = plantDeriv(i, w, u, tau_d, R, L, Kt, Ke, J, k_a, tau_c)
@@ -385,7 +456,8 @@ function h = panel(Y, field, order, sty, xl, yl, ylab)
     for k = 1:numel(order)
         o = Y{order(k)};  h(k) = plot(o.t, o.(field), 'LineWidth',1.4, sty{order(k)}{:});
     end
-    if field == 'y', yline(85, 'k:'); else, set(h, 'LineWidth',1); end      % thin, or the noise looks bigger
+    if any(strcmp(field, {'y','q'})), yline(85, 'k:'); end
+    if any(strcmp(field, {'u','i'})), set(h, 'LineWidth',1); end            % thin, or the noise looks bigger
     xlim(xl);  ylim(yl);  ylabel(ylab);  xlabel('Time [s]');
 end
 

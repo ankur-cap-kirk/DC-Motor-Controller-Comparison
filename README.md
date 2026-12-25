@@ -5,6 +5,9 @@ fan. A 24 V brushed DC motor turns the fan, and the controller has to hold
 85 m³/h (4000 rpm) while the load on the shaft changes. All six run on the
 same nonlinear plant, at the same 10 kHz rate, with the same sensor noise.
 
+A second study clogs the filter and asks what the controller should measure: the
+fan speed or the airflow itself.
+
 ## Results in short
 
 | Controller | Settling, 80 → 85 m³/h step [s] | Dip when the load steps up [%] | Voltage noise [V] |
@@ -29,20 +32,25 @@ same nonlinear plant, at the same 10 kHz rate, with the same sensor noise.
    wrong.
 5. **Integral action is not optional.** Without it, pole placement runs
    0.9 m³/h low for as long as the load is on.
+6. **What you measure matters more than the controller.** When the
+   [filter clogs](#a-clogged-filter) to 5 times its resistance, PI and LQR both
+   hold the speed perfectly and both lose 23% of the airflow. A PI that measures
+   the airflow brings it back to 85 m³/h. Here the LQR does beat the PI, because
+   it reads the shaft speed as well: at the same noise it recovers in two thirds
+   of the time and has far more stability margin (73° against 27°).
 
 ![Load step and gust, with the disturbance that causes them](figs/comparison.png)
 
 ## What is actually being controlled
 
-The flow is not measured. It is inferred from shaft speed with the fan
-affinity law (Q ∝ ω) at the nominal duct resistance. Every controller here is
-therefore a speed controller whose output is shown in m³/h.
+In the main study the flow is not measured. It is inferred from shaft speed with
+the fan affinity law (Q ∝ ω) at the clean duct resistance. Those controllers are
+therefore speed controllers whose output is shown in m³/h, and the load step is
+extra torque on the shaft.
 
-A clogged filter would really change the flow at a given speed, and none of
-these controllers could see that. In this model clogging appears only as extra
-torque on the shaft. Controlling the true flow needs a fan curve, a duct
-resistance and a flow or pressure sensor. That is the natural next step. It is
-not done here because it needs a measured pressure-flow curve for the fan.
+A clogged filter is a different problem. It changes the airflow at a given speed,
+and a speed controller cannot see that. The [clogged filter](#a-clogged-filter)
+study adds the air in the duct to the model and controls the airflow itself.
 
 ## Hardware
 
@@ -72,6 +80,13 @@ datasheet figures:
   operating point (about 3.4 W of shaft power, plausible for an 80 mm fan at
   4000 rpm). The datasheet friction torque is modelled as Coulomb friction.
 - Flow from shaft speed by the fan affinity law: 85 m³/h at 4000 rpm.
+- Fan pressure, for the filter study, from the
+  [datasheet](https://mm.digikey.com/Volume0/opasdata/d220001/medias/docus/7559/08038RA12NEL00.pdf)
+  of a similar 80 mm fan, NMB 08038RA-12N-EL-00: 115 Pa at zero flow and
+  105 m³/h in free air, at 4500 rpm. A parabola joins the two points and the fan
+  laws move it to other speeds.
+- Duct: 80 mm wide and 1 m long. Its resistance with a clean filter is set so
+  that 4000 rpm gives exactly 85 m³/h, which takes 16 Pa.
 
 The operating point is 9.0 mNm, 0.314 A and 14.2 V, inside the continuous
 ratings of 20.5 mNm, 0.846 A and 24 V.
@@ -83,6 +98,16 @@ is the terminal voltage limited to 0–24 V, and the load is k_a·ω² + Coulomb
 friction + a disturbance torque τ_d. It is integrated with RK4 at 20 µs, with
 the input held over each controller period. A four times finer step moves the
 flow by about 1e-6 m³/h.
+
+**Air in the duct:** a third state, the airflow Q, used by the filter study. The
+fan pushes the air, the duct and filter hold it back:
+
+```
+(ρ·l/A)·dQ/dt = (f_a·ω² − f_b·Q²) − clog·K_d·Q²
+```
+
+`clog` is 1 for a clean filter. The airflow follows the speed with a lag of
+31 ms. The shaft torque stays k_a·ω², so the air does not act back on the motor.
 
 **Design model (what the controllers know):** the tangent linearisation about
 the operating point. The small-signal aerodynamic damping is the *slope* of
@@ -96,7 +121,8 @@ LQR, observer and pole-placement gains are designed on the discretised model
 one controller step (100 µs).
 
 **Sensor noise:** white at the sample rate, 0.25 m³/h (1σ, 0.3% of setpoint) on
-the flow signal and 10 mA on the current. All controllers see the same noise
+the flow signal and 10 mA on the current. The airflow sensor of the filter study
+is as good as the flow signal. All controllers see the same noise
 sequence. All results use the true, noise-free flow. *Voltage noise* is the
 standard deviation of the voltage command once the flow has settled.
 
@@ -137,6 +163,15 @@ asked for, and badly overshoots low setpoints.
 
 A seventh design, the LQR with Q = I, has its own section because it never
 starts.
+
+Three more designs measure the airflow, for the filter study:
+
+- **PI on airflow.** Kp = 1184, Ki = 10,903. Its zero cancels the motor's 0.109 s
+  and the rest is a second-order loop with a damping of 0.7 (magnitude optimum).
+- **PI on airflow, fast.** The same PI with both gains 8.6 times higher. That
+  makes it as noisy as the LQR below.
+- **LQR on airflow + speed.** The Bryson weights from above, with the airflow
+  weighted like the speed. Reads current, speed and airflow.
 
 ## Results
 
@@ -183,7 +218,7 @@ rise time is the 0.043 s of the small step.
 
 ![Startup voltage and current](figs/effort.png)
 
-### Load step ("filter clogging")
+### Load step
 
 +4 mNm on the shaft from t = 1.5 s to 2.75 s. The dips are small, so each one is
 the mean ± standard deviation over 20 runs with different sensor noise. The
@@ -232,6 +267,36 @@ overshoot [%] / settling to 2% [s]:
 Pole placement never gets within 2% of 20 m³/h, because its prefilter is only
 exact near 85.
 
+### A clogged filter
+
+Here the duct and filter become 5 times harder to blow through at t = 1.5 s. The
+airflow is the real one from the duct model, not the one worked out from the
+speed.
+
+| Controller | Airflow after [m³/h] | Drop [%] | Back within 0.5% [s] | Fan speed [rpm] | Voltage noise [V] | Phase margin [°] |
+|---|---|---|---|---|---|---|
+| PI on speed | 65.5 | 22.9 | never | 4000 | 0.27 | 90.8 |
+| LQR on speed | 65.5 | 22.9 | never | 4000 | 0.50 | 72.9 |
+| PI on airflow | **85.0** | 16.6 | 0.286 | 5188 | **0.08** | 65.5 |
+| PI on airflow, fast | **85.0** | 12.4 | 0.242 | 5188 | 0.71 | 26.8 |
+| LQR on airflow + speed | **85.0** | 12.7 | **0.154** | 5188 | 0.71 | 72.7 |
+
+![Airflow while the filter clogs slowly, and after a sudden jump](figs/filter.png)
+
+- **Holding the speed does not hold the airflow.** The speed controllers stay at
+  4000 rpm, so to them nothing is wrong, while 23% of the air is gone. PI or LQR
+  makes no difference.
+- **Airflow control speeds the fan up** to 5188 rpm. The airflow stays within 1%
+  of 85 m³/h up to 9.9 times the clean resistance. Beyond that the motor is
+  already at its full 24 V.
+- **Here the LQR is more than a PI.** The airflow lags the speed by 31 ms, which
+  is slow enough to matter, and the LQR reads both. The equally noisy PI is left
+  with a phase margin of 27° against 73°. The shaft speed makes the difference:
+  without it the same LQR would have 2°.
+
+In the left plot the filter clogs in 14 seconds instead of months. That is why
+the airflow sits a little below 85.
+
 ## Why the results look like this
 
 ### The LQR is a PI
@@ -252,8 +317,9 @@ is 1.8 times the standard PI's and its integral gain 9.8 times. All of its
 better load rejection comes from that.
 
 What the LQR adds here is a way to choose the gains: they follow from physical
-limits (3 A, 40 rad/s, 9.8 V) without a search. A second sensor would only pay
-off on a plant whose second state is slow enough to matter.
+limits (3 A, 40 rad/s, 9.8 V) without a search. A second sensor only pays off
+when the second state is slow enough to matter, like the airflow in the
+[clogged filter](#a-clogged-filter) study.
 
 ### Where the voltage noise comes from
 
@@ -366,15 +432,21 @@ MATLAB (tested on R2025b) with the Control System Toolbox:
 >> duct_fan_control
 ```
 
-This rewrites `results.txt` and the six figures in `figs/` in about a minute.
+This rewrites `results.txt` and the seven figures in `figs/` in about a minute.
 Before drawing the figures, the script checks the main results above and stops
 with an error if one no longer holds.
 
 ## Limitations
 
 - **Simulation only.** Nothing here has been tested on a real motor.
-- **This is speed control.** No controller here can see or correct the flow
-  change that a real clogged filter produces.
+- **The main study is speed control.** Those controllers cannot see or correct
+  what a clogged filter does to the flow. The filter study can, with an airflow
+  sensor that has no delay. Real ones are usually slower.
+- **The duct is a simple model.** The fan curve is a parabola through two
+  datasheet points of a similar fan. A real axial fan has a dip in the middle of
+  its curve, and its torque changes when the filter clogs. The numbers depend on
+  this: 5% more or less free-air flow turns the 65.5 m³/h into 60 or 74 and the
+  9.9 times into 7 or 20. The conclusion stays the same.
 - **The drive has no current limit in the main results.** Startup draws the
   3.36 A stall current and stays above the 0.846 A rating for about 0.1 s. With
   the drive limited to 1.69 A, startup settles about 0.05 s later and the order

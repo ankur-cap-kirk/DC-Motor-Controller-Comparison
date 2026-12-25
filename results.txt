@@ -1,12 +1,17 @@
-operating point: 9.0 mNm, 0.314 A, 14.22 V
+operating point: 9.0 mNm, 0.314 A, 14.22 V, 16 Pa
 open-loop poles: [-27038.5;-9.21346]
 LQR: K = [0.1043 0.4129 -3.197e+05], poles [-28712.3;-53.8867+37.7357i;-53.8867-37.7357i]
 LQR as a PI: Kp = 7212, Ki = 315050
 LQR with Q = I as a PI: Kp = 16561, Ki = 0.97, slowest pole -5.6e-05 rad/s
 PI: Kp = 3928 V/(m^3/s), Ki = 32076 V/m^3
-PI             margins: 56.0 dB, 90.8 deg, crossover 53.3 rad/s
-LQR            margins: 36.8 dB, 72.9 deg, crossover 106.7 rad/s
-LQR + observer margins: 38.0 dB, 68.8 deg, crossover 102.2 rad/s
+air lag 31 ms; PI on airflow: Kp = 1184, Ki = 10903; LQR: K = [0.102 0.372 7.7e+03 -3.2e+05]
+PI                     margins: 56.0 dB, 90.8 deg, crossover 53.3 rad/s
+LQR                    margins: 36.8 dB, 72.9 deg, crossover 106.7 rad/s
+LQR + observer         margins: 38.0 dB, 68.8 deg, crossover 102.2 rad/s
+PI on airflow          margins: 57.1 dB, 65.5 deg, crossover 14.7 rad/s
+PI on airflow, fast    margins: 38.4 dB, 26.8 deg, crossover 63.1 rad/s
+LQR on airflow + speed margins: 37.0 dB, 72.7 deg, crossover 93.5 rad/s
+  without the speed    margins: 8.8 dB, 1.9 deg, crossover 59.4 rad/s
 
 Small step 80 -> 85 m^3/h
                            rise    OS[%]   settle  u noise   peak i
@@ -85,6 +90,15 @@ J and k_a at +/-50%: rise [s] | dip [%], both for PI, FF, LQR, observer
   0.5   1.5   0.077  0.045  0.052  0.051 |  0.805  0.035  0.435  0.450
   1.5   0.5   0.144  0.126  0.124  0.123 |  0.722  0.017  0.324  0.339
   1.5   1.5   0.155  0.133  0.131  0.130 |  0.703  0.017  0.320  0.335
+
+Filter 5 times harder to blow through: real airflow
+                           flow  drop[%]  back[s]      rpm  u noise
+PI on speed                65.5     22.9      Inf     4000    0.268
+LQR on speed               65.5     22.9      Inf     4000    0.500
+PI on airflow              85.0     16.6    0.286     5188    0.082
+PI on airflow, fast        85.0     12.4    0.242     5188    0.705
+LQR on airflow + speed     85.0     12.7    0.154     5188    0.707
+clogging slowly: airflow control holds 85 m^3/h (within 1%) up to 9.9 times
 
 Observer poles
                     dip[%]  u noise
