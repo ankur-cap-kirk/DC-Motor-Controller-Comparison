@@ -49,23 +49,16 @@ from it.
 
 | Controller | Dip | Noise | In short |
 |---|:---:|:---:|---|
-| Standard PI | 0.77% | 0.27 V | The baseline |
-| **Feedforward PI** | **0.04%** | 0.27 V | The best, but it has to be told the load |
-| LQR | 0.38% | 0.50 V | Half the dip, almost twice the noise |
-| PI with the LQR's gains | 0.38% | 0.49 V | The same as the LQR |
-| LQR + observer | 0.40% | **0.16 V** | Like the LQR, with a third of the noise |
-| Pole placement | 1.11% | 0.23 V | No integral action, so it never gets back to 85 |
+| Standard PI | 0.77% | 0.27&nbsp;V | The baseline |
+| **Feedforward PI** | **0.04%** | 0.27&nbsp;V | The best, but it has to be told the load |
+| LQR | 0.38% | 0.50&nbsp;V | Half the dip, almost twice the noise |
+| PI with the LQR's gains | 0.38% | 0.49&nbsp;V | The same as the LQR |
+| LQR + observer | 0.40% | **0.16&nbsp;V** | Like the LQR, with a third of the noise |
+| Pole placement | 1.11% | 0.23&nbsp;V | No integral action, so it never gets back to 85 |
 
 ## How it works
 
-```mermaid
-flowchart LR
-    T(["85 m³/h"]) --> C[Controller]
-    C -->|voltage| M[Motor and fan]
-    M -->|air| D[Duct and filter]
-    M -.->|fan speed| C
-    D -.->|airflow| C
-```
+![Control loop: the controller sets the motor voltage, the fan moves the air through the duct and filter. The controller measures the fan speed or the airflow](figs/loop.svg)
 
 - **Motor:** FAULHABER 2342 S 024 CR, with all values from its datasheet.
 - **Fan and duct:** 80 mm fan. The fan curve comes from the datasheet of a similar

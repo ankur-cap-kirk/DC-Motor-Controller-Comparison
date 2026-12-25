@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="176" viewBox="0 0 704 144" font-family="system-ui, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" text-anchor="middle">
+  <style>
+    rect, path { fill: none; stroke: #59636e; stroke-width: 2 }
+    text { fill: #59636e }
+    .box { fill: #1f2328; font-weight: 600 }
+    .sensor { stroke-dasharray: 6 5 }
+    .air { stroke: #257de0 }
+    @media (prefers-color-scheme: dark) {
+      rect, path { stroke: #9198a1 }
+      text { fill: #9198a1 }
+      .box { fill: #f0f6fc }
+    }
+  </style>
+  <rect x="1" y="10" width="96" height="44" rx="22"/><text class="box" x="49" y="38">85 m³/h</text>
+  <rect x="142" y="10" width="116" height="44" rx="6"/><text class="box" x="200" y="38">Controller</text>
+  <rect x="354" y="10" width="136" height="44" rx="6"/><text class="box" x="422" y="38">Motor and fan</text>
+  <rect x="562" y="10" width="140" height="44" rx="6"/><text class="box" x="632" y="38">Duct and filter</text>
+  <path d="M97 32h41m-7-6 7 6-7 6"/>
+  <path d="M258 32h92m-7-6 7 6-7 6"/><text x="304" y="24">voltage</text>
+  <path d="M490 32h68m-7-6 7 6-7 6"/><text x="523" y="24">air</text>
+  <path class="sensor" d="M422 54v40H220V60"/><path d="m214 65 6-7 6 7"/><text x="321" y="87">fan speed</text>
+  <path class="sensor air" d="M632 54v82H180V60"/><path class="air" d="m174 65 6-7 6 7"/><text x="406" y="129">airflow</text>
+</svg>
