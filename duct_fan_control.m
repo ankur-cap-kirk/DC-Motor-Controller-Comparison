@@ -4,7 +4,7 @@
 % Plant: nonlinear motor and fan (torque k_a*w^2, Coulomb friction) and the air in
 % the duct. Controllers: discrete at 10 kHz, 0-24 V, noisy sensors. The main study
 % controls the fan speed, shown as the flow it gives in a clean duct [m^3/h]. The
-% filter study controls the airflow itself (see README).
+% filter study controls the airflow itself (see DETAILS.md).
 %
 % A. Guruprasad, June 2026. Revised December 2026.
 
@@ -309,6 +309,30 @@ sty  = {{'Color','#257de0'}, {'Color','#f47230'}, {'Color','#00b894','LineWidth'
 volt = [3 1 2 6 5];                     % voltage plots: noisiest first
 name = {ctl.name};
 
+% the two README figures, light and dark for GitHub's two themes. the labels sit on the lines
+look = {'light','#ffffff','#59636e',''; 'dark','#0d1117','#9198a1','_dark'};
+n = 1:100:numel(Z{1}.t);                 % a few points are enough for the shaded area
+for k = 1:2
+    [theme, paper, ink, tag] = look{k,:};
+    blue = {'Color','#257de0', 'LineWidth',2.5};
+    f = newFig(820, 340, theme);
+    fill([Z{1}.t(n), flip(Z{2}.t(n))], [Z{1}.q(n), flip(Z{2}.q(n))], [0.15 0.49 0.88], 'FaceAlpha',0.13, 'EdgeColor','none');
+    panel(Z, 'q', 1:2, {{'Color',ink, 'LineWidth',2.5}, blue}, [1 12], [45 91], 'Airflow [m^3/h]');
+    xlabel('Resistance of filter and duct (1 = clean)');
+    text([2.6 2.6 7.2 9.3], [55 87.8 73 87.8], {'controller measures the fan speed', 'controller measures the airflow', ...
+         'lost air', 'motor at full voltage'}, 'Color',ink, 'FontSize',13);
+    saveFig(f, ['clogging' tag '.png'], paper, ink);
+
+    f = newFig(820, 340, theme);
+    panel(Y(3,:), 'y', [1 3 4 2], {blue, {'Color','#f47230', 'LineWidth',2.5}, {'Color','#00b894', 'LineWidth',6}, ...
+          {'Color',paper, 'LineStyle','none', 'Marker','.', 'MarkerSize',9, 'MarkerIndices',1:60:30001}}, ...
+          [1.46 1.9], [84.25 85.13], 'Flow [m^3/h]');
+    xticks(1.5:0.05:1.9);  xticklabels(string(0:50:400));  xlabel('Time after the load goes up [ms]');
+    text([1.595 1.558 1.502], [84.45 84.9 85.085], {'standard PI', 'LQR, and a PI with its gains (dots)', ...
+         'PI that is told the load'}, 'Color',ink, 'FontSize',13);
+    saveFig(f, ['loadstep' tag '.png'], paper, ink);
+end
+
 f = newFig(1100, 640);  tiledlayout(2, 2, 'TileSpacing','compact', 'Padding','compact');
 for s = 3:4
     span = [1 sc(s).t(end)];
@@ -468,12 +492,19 @@ function h = panel(Y, field, order, sty, xl, yl, ylab)
     xlim(xl);  ylim(yl);  ylabel(ylab);  xlabel('Time [s]');
 end
 
-function f = newFig(w, h)
+function f = newFig(w, h, theme)
+    if nargin < 3, theme = 'light'; end                 % R2025b batch defaults to dark
     f = figure('Color','w', 'Position',[50 50 w h]);
-    if isprop(f, 'Theme'), f.Theme = 'light'; end       % R2025b batch defaults to dark
+    if isprop(f, 'Theme'), f.Theme = theme; end
 end
 
-function saveFig(f, name)
+function saveFig(f, name, paper, ink)
+    if nargin < 3
+        paper = 'white';
+    else                                                % README figures: axes and target line in the theme's grey
+        set(gca, 'Color','none', 'XColor',ink, 'YColor',ink, 'FontSize',12, 'XGrid','off', 'Box','off', 'TickLength',[0 0]);
+        set(findall(f, 'Type','constantline'), 'Color',ink);
+    end
     set(findall(f, 'Type','axes'), 'Toolbar',[]);
-    exportgraphics(f, fullfile('figs', name), 'Resolution',150, 'BackgroundColor','white');
+    exportgraphics(f, fullfile('figs', name), 'Resolution',150, 'BackgroundColor',paper);
 end
