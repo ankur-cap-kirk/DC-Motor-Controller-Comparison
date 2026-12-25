@@ -1,145 +1,111 @@
-Kt = 0.0286 N.m/A vs Ke = 0.0286 V.s/rad  (agree to 0.03%)
-operating point: 9.0 mNm, 0.314 A, 14.22 V  (rated: 20.5 mNm, 0.846 A, 24 V)
-open-loop poles: -27038.5, -9.21346
-rank(ctrb) = 2, rank(obsv) = 2
-aero damping: tangent 3.820e-05 N.m.s (secant tau/w would be 2.146e-05, 44% low)
-controller Ts = 1e-04 s (10 kHz); plant RK4 substep 2e-05 s
-K_lqr = [0.1043 0.4129 -3.1965e+05]
-LQR closed-loop poles (s-equiv): -28712.3, -53.8867+37.7357j, -53.8867-37.7357j
-the LQR as a PI: Kp = 7212 V/(m^3/s), Ki = 315050 V/m^3
-LQR with Q = I as a PI: Kp = 16561, Ki = 0.97; closed-loop poles (s-equiv): -27207.2, -239.506, -5.63264e-05
-observer poles (s-equiv): -27038.5, -2000 ; L_obs = [-1.282e+01 3.200e+03]
-K_pp = [0.0904 0.1867] at poles -28712.3, -53.8867 ; G_pp = 3.9909e+03
-PI design: tau_m = 0.1086 s, kdc = 1.478e-03; zeta = 1.50, wn = 20.9 -> Kp = 3928 V/(m^3/s), Ki = 32076 V/m^3
-   closed-loop poles -54.7169, -7.98309, PI zero at -8.17 (near-cancellation of the slow pole)
-PI             loop: GM 56.0 dB, PM 90.8 deg, crossover 53.3 rad/s
-LQR            loop: GM 36.8 dB, PM 72.9 deg, crossover 106.7 rad/s
-LQR + observer loop: GM 38.0 dB, PM 68.8 deg, crossover 102.2 rad/s
-sensor noise: flow 0.25 m^3/h, current 10 mA (1-sigma, white at Ts)
+operating point: 9.0 mNm, 0.314 A, 14.22 V
+open-loop poles: [-27038.5;-9.21346]
+LQR: K = [0.1043 0.4129 -3.197e+05], poles [-28712.3;-53.8867+37.7357i;-53.8867-37.7357i]
+LQR as a PI: Kp = 7212, Ki = 315050
+LQR with Q = I as a PI: Kp = 16561, Ki = 0.97, slowest pole -5.6e-05 rad/s
+PI: Kp = 3928 V/(m^3/s), Ki = 32076 V/m^3
+PI             margins: 56.0 dB, 90.8 deg, crossover 53.3 rad/s
+LQR            margins: 36.8 dB, 72.9 deg, crossover 106.7 rad/s
+LQR + observer margins: 38.0 dB, 68.8 deg, crossover 102.2 rad/s
 
---- Small step 80 -> 85 ---  (rise 10-90%, OS and settling to 5%, all relative to the step)
-ctrl                       rise    OS[%]   settle   peak u   peak i    u-std
-Standard PI              0.0430     0.65   0.0613     19.0     1.08    0.268
-Feedforward PI           0.0320     3.79   0.0406     19.6     1.15    0.268
-LQR (Bryson)             0.0380     1.13   0.0526     17.7     0.84    0.500
-PI at the LQR gains      0.0380     1.13   0.0526     17.7     0.84    0.493
-LQR + observer           0.0380     1.05   0.0526     16.8     0.72    0.162
-Pole place + prefilter   0.0405     0.63   0.0561     19.0     1.07    0.226
+Small step 80 -> 85 m^3/h
+                           rise    OS[%]   settle  u noise   peak i
+Standard PI              0.0430     0.65   0.0613    0.268     1.08
+Feedforward PI           0.0320     3.79   0.0406    0.268     1.15
+LQR (Bryson)             0.0380     1.13   0.0527    0.500     0.84
+PI at the LQR gains      0.0380     1.13   0.0527    0.493     0.84
+LQR + observer           0.0380     1.05   0.0527    0.162     0.72
+Pole place + prefilter   0.0405     0.63   0.0561    0.226     1.07
 
---- Startup (nominal load) ---  (rise 10-90%, settle to 2%, SS = mean of last 0.5 s)
-ctrl                       rise    OS[%]   settle       ss   peak i  rail[s]
-Standard PI               0.109     0.04    0.305    85.00     3.36    0.070
-Feedforward PI            0.087     0.04    0.178    85.00     3.36    0.082
-LQR (Bryson)              0.086     0.30    0.118    85.00     3.31    0.088
-PI at the LQR gains       0.086     0.29    0.118    85.00     3.31    0.088
-LQR + observer            0.085     0.31    0.116    85.00     3.31    0.085
-Pole place + prefilter    0.084     0.04    0.122    85.00     3.36    0.088
-LQR with Q = I: ss 0.13 m^3/h
+Startup (limited = settling with a 1.69 A drive limit)
+                           rise   settle   peak i  rail[s]  limited
+Standard PI               0.109    0.305     3.36    0.070    0.357
+Feedforward PI            0.087    0.178     3.36    0.082    0.234
+LQR (Bryson)              0.086    0.118     3.31    0.088    0.165
+PI at the LQR gains       0.086    0.118     3.31    0.088    0.165
+LQR + observer            0.085    0.116     3.31    0.085    0.163
+Pole place + prefilter    0.084    0.122     3.36    0.088    0.168
+LQR with Q = I: 0.13 m^3/h, it never starts
 
---- Filter clogging ---  (+4 mNm step: largest drop, largest rise, back within 0.5%, SS = mean over the last 0.5 s of load)
-ctrl                     dip[%]  rise[%]  rec[0.5%]  ss under load
-Standard PI                0.76     0.06      0.113         85.004
-Feedforward PI             0.02     0.06      0.000         85.005
-LQR (Bryson)               0.36     0.11      0.000         85.005
-PI at the LQR gains        0.36     0.11      0.000         85.005
-LQR + observer             0.38     0.10      0.000         85.005
-Pole place + prefilter     1.09     0.00        Inf         84.092
+Load step, +4 mNm
+                         dip[%]      std  back[s]     flow
+Standard PI               0.765    0.016    0.113    85.00
+Feedforward PI            0.042    0.018    0.000    85.00
+LQR (Bryson)              0.384    0.024    0.000    85.00
+PI at the LQR gains       0.384    0.024    0.000    85.00
+LQR + observer            0.400    0.025    0.000    85.00
+Pole place + prefilter    1.109    0.015      Inf    84.09
 
---- Gusty inlet ---  (t > 1 s)
-ctrl                      RMS err  max |err|    u-std
-Standard PI                 0.117      0.303    0.384
-Feedforward PI              0.012      0.043    0.391
-LQR (Bryson)                0.040      0.133    0.579
-PI at the LQR gains         0.040      0.133    0.572
-LQR + observer              0.041      0.137    0.324
-Pole place + prefilter      0.256      0.621    0.322
+Gust, t > 1 s
+                        RMS err  max err
+Standard PI               0.117    0.303
+Feedforward PI            0.012    0.043
+LQR (Bryson)              0.040    0.133
+PI at the LQR gains       0.040    0.133
+LQR + observer            0.041    0.137
+Pole place + prefilter    0.256    0.621
 
-substep check (LQR, startup): a 4x finer step moves the flow by at most 1.1e-06 m^3/h
+Startup to [20 40 60 85 110] m^3/h: overshoot [%] | settling [s]
+Standard PI                0.3    0.1    0.1    0.0    0.0 |  0.069  0.174  0.246  0.305  0.367
+Feedforward PI             4.7    0.5    0.1    0.0    0.0 |  0.205  0.072  0.108  0.178  0.269
+LQR (Bryson)               1.6    1.3    0.6    0.3    0.1 |  0.058  0.060  0.081  0.118  0.180
+PI at the LQR gains        1.6    1.3    0.6    0.3    0.1 |  0.058  0.060  0.081  0.118  0.180
+LQR + observer             1.6    1.3    0.6    0.3    0.1 |  0.058  0.059  0.079  0.116  0.177
+Pole place + prefilter     0.0    0.0    0.0    0.0    0.0 |    NaN  0.099  0.095  0.122  0.177
 
-Startup to other setpoints [m^3/h]:
-                       overshoot [%]                      | settle to 2% [s]
-ctrl                       20     40     60     85    110 |     20     40     60     85    110
-Standard PI               0.3    0.1    0.1    0.0    0.0 |  0.069  0.174  0.246  0.305  0.367
-Feedforward PI            4.7    0.5    0.1    0.0    0.0 |  0.205  0.072  0.108  0.178  0.269
-LQR (Bryson)              1.6    1.3    0.6    0.3    0.1 |  0.058  0.060  0.081  0.118  0.180
-PI at the LQR gains       1.6    1.3    0.6    0.3    0.1 |  0.058  0.060  0.081  0.118  0.180
-LQR + observer            1.6    1.3    0.6    0.3    0.1 |  0.058  0.059  0.079  0.116  0.177
-Pole place + prefilter    0.0    0.0    0.0    0.0    0.0 |    Inf  0.099  0.095  0.122  0.177
-
-Load-step dip over 20 noise seeds [%]:
-ctrl                       mean      std
-Standard PI               0.765    0.016
-Feedforward PI            0.042    0.018
-LQR (Bryson)              0.384    0.024
-PI at the LQR gains       0.384    0.024
-LQR + observer            0.400    0.025
-Pole place + prefilter    1.109    0.015
-
-Actuator noise at 85 m^3/h (filter = 2000 rad/s low-pass on the flow signal):
-                                  u-std   dip[%]
+Voltage noise at 85 m^3/h
+                                u noise   dip[%]
 LQR, both sensors noisy           0.500     0.36
 LQR, perfect current sensor       0.500     0.36
 LQR, perfect flow sensor          0.001     0.37
 LQR + observer                    0.159     0.38
 PI at the LQR gains + filter      0.158     0.37
 Standard PI + filter              0.085     0.76
-observer error, rms: current 1.5 mA (sensor noise 10), speed 0.38 rad/s (sensor noise 1.23)
 
-FF load-measurement error (filter clogging, eps = 0 is the table above):
-     eps   dip[%]  rise[%]  rec[0.5%]
-   -0.20    0.152    0.063      0.000
-    0.20    0.012    0.171      0.000
+Feedforward load error
+     eps  drop[%]  rise[%]
+   -0.20     0.15     0.06
+    0.00     0.02     0.06
+    0.20     0.01     0.17
 
-PI gain grid (small step 80 -> 85 | filter clogging):
-      Kp        Ki     rise    OS[%]   settle    u-std |   dip[%]  rec[0.5%]
-    2000      8000   0.2028     0.00   0.4068    0.137 |     1.31      0.433
-    2000     16000   0.0901     0.39   0.1333    0.136 |     1.23      0.224
-    2000     32000   0.0566     5.62   0.1597    0.136 |     1.11      0.131
-    4000     16000   0.0618     0.00   0.1936    0.273 |     0.79      0.219
-    4000     32000   0.0425     0.64   0.0612    0.273 |     0.75      0.113
-    4000     64000   0.0317     4.73   0.0396    0.273 |     0.67      0.068
-    8000     32000   0.0235     0.55   0.0405    0.547 |     0.45      0.026
-    8000     64000   0.0211     1.05   0.0295    0.547 |     0.43      0.000
-    8000    128000   0.0180     3.22   0.0228    0.547 |     0.39      0.000
+PI gains
+      Kp       Ki     rise    OS[%]   settle  u noise   dip[%]  back[s]
+    2000     8000   0.2028     0.00   0.4068    0.137     1.31    0.433
+    2000    16000   0.0902     0.39   0.1334    0.136     1.23    0.224
+    2000    32000   0.0566     5.62   0.1597    0.136     1.11    0.131
+    4000    16000   0.0618     0.00   0.1937    0.273     0.79    0.219
+    4000    32000   0.0425     0.64   0.0612    0.273     0.75    0.113
+    4000    64000   0.0317     4.73   0.0396    0.273     0.67    0.068
+    8000    32000   0.0235     0.55   0.0405    0.547     0.45    0.026
+    8000    64000   0.0211     1.05   0.0295    0.547     0.43    0.000
+    8000   128000   0.0180     3.22   0.0229    0.547     0.39    0.000
 
-Sensitivity corners (controllers at nominal design, load step):
-     J    k_a |      PI      FF     LQR     OBS |      PI      FF     LQR     OBS
-              |                        rise [s] |                         dip [%]
-  0.50   0.50 |   0.062   0.043   0.050   0.050 |   0.830   0.036   0.441   0.458
-  0.50   1.50 |   0.077   0.045   0.052   0.051 |   0.805   0.035   0.435   0.450
-  1.50   0.50 |   0.144   0.126   0.124   0.123 |   0.722   0.017   0.324   0.339
-  1.50   1.50 |   0.155   0.134   0.131   0.130 |   0.703   0.017   0.320   0.335
+J and k_a at +/-50%: rise [s] | dip [%], both for PI, FF, LQR, observer
+  0.5   0.5   0.062  0.042  0.050  0.050 |  0.830  0.036  0.441  0.458
+  0.5   1.5   0.077  0.045  0.052  0.051 |  0.805  0.035  0.435  0.450
+  1.5   0.5   0.144  0.126  0.124  0.123 |  0.722  0.017  0.324  0.339
+  1.5   1.5   0.155  0.133  0.131  0.130 |  0.703  0.017  0.320  0.335
 
-Observer pole placement (filter clogging):
-       poles (s-equiv)   dip[%]  rec[0.5%]    u-std
-      -500      -27039    0.426      0.000    0.077
-     -2000      -27039    0.375      0.000    0.159
-     -8000      -27039    0.368      0.000    0.311
-    -20000      -27039    0.365      0.000    0.439
-     -2000      -20000    0.372      0.000    0.200
+Observer poles
+                    dip[%]  u noise
+    -500   -27039    0.426    0.077
+   -2000   -27039    0.375    0.159
+   -8000   -27039    0.368    0.311
+  -20000   -27039    0.365    0.439
+   -2000   -20000    0.372    0.200
 
-Startup with a 1.69 A drive limit:
-ctrl                       rise   settle   peak i
-Standard PI               0.150    0.357     1.69
-Feedforward PI            0.126    0.234     1.69
-LQR (Bryson)              0.126    0.165     1.69
-PI at the LQR gains       0.126    0.165     1.69
-LQR + observer            0.125    0.163     1.69
-Pole place + prefilter    0.124    0.168     1.69
-
-Feedforward share (small step):
+Feedforward share
    alpha     rise    OS[%]   settle
     0.00   0.0430     0.65   0.0613
     0.10   0.0402     0.73   0.0562
-    0.20   0.0385     0.82   0.0514
-    0.30   0.0365     1.37   0.0480
-    0.40   0.0349     2.17   0.0453
-    0.50   0.0335     2.98   0.0426
+    0.20   0.0384     0.82   0.0514
+    0.30   0.0365     1.37   0.0481
+    0.40   0.0350     2.17   0.0453
+    0.50   0.0334     2.98   0.0426
     0.60   0.0320     3.79   0.0406
-    0.70   0.0308     4.62   0.0387
+    0.70   0.0308     4.62   0.0388
     0.80   0.0295     5.48   0.1199
-    0.90   0.0285     6.48   0.1259
-    1.00   0.0277     7.48   0.1464
+    0.90   0.0285     6.48   0.1260
+    1.00   0.0277     7.48   0.1465
 
-self-check passed: against the LQR, the PI at its gains stays within 0.035 m^3/h in all
-four scenarios and the observer version within 0.017 m^3/h on the small step
+self-check passed: PI at the LQR gains within 0.035 m^3/h of the LQR, observer within 0.017

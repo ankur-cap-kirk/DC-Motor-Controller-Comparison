@@ -92,8 +92,8 @@ k_a·ω², which is 2·k_a·ω_op. The ratio τ/ω that a viscous model would us
 
 **Implementation:** every controller is a discrete-time law at 10 kHz. The
 LQR, observer and pole-placement gains are designed on the discretised model
-(`c2d`, `dlqr`, `place`), because the electrical pole is far above any sensible
-sample rate.
+(`c2d`, `dlqr`, `place`), because the motor current reacts faster (37 µs) than
+one controller step (100 µs).
 
 **Sensor noise:** white at the sample rate, 0.25 m³/h (1σ, 0.3% of setpoint) on
 the flow signal and 10 mA on the current. All controllers see the same noise
@@ -271,10 +271,6 @@ gain. The current sensor adds 1 mV. So the observer is not quiet because it
 drops the current sensor. It is quiet because its −2000 rad/s pole smooths the
 flow signal, and a plain first-order filter at the same frequency gives a PI
 the same result.
-
-The observer does estimate well: its current is off by 1.5 mA rms, against
-10 mA of noise on the sensor it replaces. This motor just has no use for that
-current.
 
 Its pole is a choice between speed and noise. Slower than −2000 adds dip,
 faster adds noise and gains almost nothing. The last row moves the electrical
